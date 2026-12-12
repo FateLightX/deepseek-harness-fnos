@@ -117,7 +117,7 @@ bash scripts/build-x86-offline.sh              # url + iframe 两个 fpk
 > ```
 > （放 PATH 前部即可，不必覆盖系统 fnpack。离线脚本会删除临时构建目录中的 `package-lock.json` 以使用 NAS 本地 npm 源。）
 
-> ⚠️ **manifest 改动防误删（2026-09-11 踩过）**：`install_dep_apps = nodejs_v24:bunjs` 仍是必需声明。dsh 本身使用包内 Node.js 26.15.0，`nodejs_v24` 保留为 fnOS 生态兼容回退，`bunjs` 提供 `bun`。
+> ⚠️ **manifest 依赖声明**：Node.js 26、npm、npx、corepack 和 libatomic 全部随 fpk 内置，`install_dep_apps` 只保留 `bunjs`，不再声明 `nodejs_v24`。
 
 > 历史：0.1.1-rc.2 曾误用 pnpm workspace 源码构建，node_modules 全 symlink 导致
 > fnpack `copy_file_range` 报错、安装后依赖链断裂（fpk 394M）。**统一回归 npm install

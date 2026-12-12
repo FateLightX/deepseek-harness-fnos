@@ -11,6 +11,7 @@
 | 检查项 | 结果 |
 |--------|------|
 | npm 包版本 | ✅ `@deepseek-ai/dsh@0.3.0-rc.1`，`engines.node = ^24.22.3 || >=26.13.1` |
+| fnOS 依赖 | ✅ `install_dep_apps = bunjs`；不再依赖 `nodejs_v24` |
 | runtime compat | ✅ Authentication Provider / attachment / wildcard bind 三个锚点全部命中 |
 | dsh web 启动 | ✅ Node.js 26.15 + 临时 `DSH_HOME`，监听 `127.0.0.1:28080`，无启动异常 |
 | 无 Cookie 根页面 | ✅ `GET /` 返回 200（旧版会 401） |

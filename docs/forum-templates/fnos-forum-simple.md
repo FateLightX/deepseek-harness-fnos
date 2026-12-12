@@ -27,4 +27,4 @@
 2. 安装向导填 **DeepSeek API Key**（`sk-` 开头，可从 [platform.deepseek.com](https://platform.deepseek.com) 获取；**可留空**，之后在应用内配置）
 3. 装完在桌面上点开 DSH 图标，或手机/电脑浏览器访问 `http://<NAS_IP>:28000`
 
-> 依赖：dsh fpk 内置 **Node.js 26.15.0**；应用中心仍会自动处理 `nodejs_v24` / `bunjs` 兼容依赖，无需手动配置。
+> 依赖：dsh fpk 内置 **Node.js 26.15.0** 与 libatomic；应用中心只需自动处理 `bunjs`，无需安装 `nodejs_v24`。

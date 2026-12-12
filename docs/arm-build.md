@@ -3,7 +3,7 @@
 > 说明如何为 ARM / 多架构的飞牛 fnOS 打包 DeepSeek Harness（dsh）。
 > 采用飞牛官方标准的 `platform` 字段，交付 x86 离线版 + all 在线版两个 fpk。
 >
-> ⚠️ dsh 应用内置 Node.js 运行时（fnOS `nodejs_v24` 仅作兼容回退）的细节，见 **[dsh-nodejs.md](dsh-nodejs.md)**。
+> ⚠️ dsh 应用内置 Node.js 26 运行时，manifest 不再依赖 fnOS `nodejs_v24`；细节见 **[dsh-nodejs.md](dsh-nodejs.md)**。
 
 ---
 
@@ -56,7 +56,7 @@ dsh-<version>-all.fpk    # 在线版（多架构通用）
 
 | 条件 | 说明 |
 |------|------|
-| **nodejs_v24** | `manifest` 的 `install_dep_apps = nodejs_v24`，保留为 fnOS 生态兼容回退；dsh 使用包内 Node.js 26.15.0 |
+| **bunjs** | `manifest` 仅声明 `install_dep_apps = bunjs`；dsh 使用包内 Node.js 26.15.0 |
 | **Node.js runtime** | `scripts/prepare-node-runtime.sh arm` 下载 ARM64 官方 Node.js 26.15.0；`cmd/sync_corepack_runtime.sh` 同步 corepack |
 | **build-essential** | g++/make，编译 node-pty 等原生模块必需（在线版） |
 | **联网** | 安装时从 npm registry 拉取 `@deepseek-ai/dsh`（在线版） |
@@ -151,7 +151,7 @@ fi
 ## 9. 注意事项
 
 - **在线安装耗时**：原生模块（node-pty/sharp 等）编译可能 5~20 分钟，属正常。
-- **ARM64 Node.js 运行时**：离线包内置官方 `linux-arm64` Node.js 26.15.0、`libatomic.so.1` 与 corepack，不再依赖 fnOS `nodejs_v24` 的 Node 小版本。
+- **ARM64 Node.js 运行时**：离线包内置官方 `linux-arm64` Node.js 26.15.0、`libatomic.so.1` 与 corepack，不依赖 fnOS `nodejs_v24`。
 - **install_callback 兼容**：x86 离线版（有 node_modules）走离线路径，不受在线兜底影响。
 - **低内存设备**：在线安装设置 `NODE_OPTIONS=--max-old-space-size=512`、`npm_config_jobs=1` 防 OOM。
 - **安全**：settings 前端 patch 解除上游 loopback-only 限制，建议配合 FN Connect 鉴权 / 网络访问控制。

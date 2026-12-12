@@ -37,10 +37,9 @@ echo "[$(date '+%F %T')] upgrade_callback start" >> "${LOG}"
 # 检查离线 dsh 包; 若无则在线安装 (针对当前架构编译原生模块)
 if [ ! -f "${DSH_OFFLINE}" ]; then
     echo "[$(date '+%F %T')] offline dsh package not found; online npm install..." >> "${LOG}"
-    # 优先使用 fpk 内置 Node.js 26.15.0；旧包/在线修复时才回退 fnOS nodejs_v24。
+    # 使用 fpk 内置 Node.js 26.15.0；不再依赖 fnOS nodejs_v24。
     NODE_DIR=""
-    for cand in "${APP_DIR}/target/server/runtime/bin" "${APP_DIR}/server/runtime/bin" \
-                /var/apps/nodejs_v24/target/bin "${APP_VOL}/@appcenter/nodejs_v24/bin"; do
+    for cand in "${APP_DIR}/target/server/runtime/bin" "${APP_DIR}/server/runtime/bin"; do
         [ -x "$cand/node" ] && NODE_DIR="$cand" && break
     done
     if [ -n "${NODE_DIR}" ]; then
@@ -57,7 +56,7 @@ if [ ! -f "${DSH_OFFLINE}" ]; then
         ( cd "${APP_DIR}/server" && npm install @deepseek-ai/dsh@0.3.0-rc.1 >> "${LOG}" 2>&1 )
         echo "[$(date '+%F %T')] online npm install exit=$? (node dir: ${NODE_DIR}, jobs=1, heap=512M)" >> "${LOG}"
     else
-        echo "[$(date '+%F %T')] ERROR: nodejs_v24 not found; cannot install dsh online" >> "${LOG}"
+        echo "[$(date '+%F %T')] ERROR: bundled Node.js runtime not found; cannot install dsh online" >> "${LOG}"
     fi
 else
     echo "[$(date '+%F %T')] offline dsh package OK: ${DSH_OFFLINE}" >> "${LOG}"
@@ -66,8 +65,7 @@ fi
 # ── 运行时兼容补丁 (与 install_callback 一致, 幂等) ──
 COMPAT_SCRIPT="$(dirname "$0")/patch_runtime_compat.js"
 COMPAT_NODE=""
-for cand in "${APP_DIR}/target/server/runtime/bin/node" "${APP_DIR}/server/runtime/bin/node" \
-            /var/apps/nodejs_v24/target/bin/node "${APP_VOL}/@appcenter/nodejs_v24/bin/node"; do
+for cand in "${APP_DIR}/target/server/runtime/bin/node" "${APP_DIR}/server/runtime/bin/node"; do
     [ -x "$cand" ] && COMPAT_NODE="$cand" && break
 done
 if [ -n "${COMPAT_NODE}" ] && [ -f "$(dirname "${COMPAT_NODE}")/../lib/libatomic.so.1" ]; then

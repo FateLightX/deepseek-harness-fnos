@@ -112,7 +112,6 @@ const PLATFORM = process.env.DSH_PLATFORM || process.platform;
 const NODE_BIN = process.env.NODE_BIN || [
   path.join(APP_DIR, "target", "server", "runtime", "bin", "node"),
   path.join(APP_DIR, "server", "runtime", "bin", "node"),
-  path.join("/var/apps/nodejs_v24/target/bin", "node"),
 ].find(p => fs.existsSync(p)) || "node";
 // corepack shims (pnpm) 注入 PATH — 与 cmd/main start() 同源逻辑. 面板经
 // restart-dashboard / hot-apply 拉起时不经过 start 的注入段, 裸 PATH 里没有

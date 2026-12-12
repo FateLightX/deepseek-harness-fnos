@@ -51,10 +51,9 @@ export PATH="${NODE_BIN_DIR}:${COREPACK_SHIMS}:${BUN_BIN_DIR}:${PATH}"
 ## 3. 依赖应用声明（manifest）
 
 ```ini
-install_dep_apps = nodejs_v24:bunjs
+install_dep_apps = bunjs
 ```
 
-- `nodejs_v24` → fnOS 生态兼容依赖（dsh 本身优先使用包内 Node.js）
 - `bunjs` → bun
 - 用 `:` 分隔多个依赖应用
 
@@ -103,7 +102,7 @@ node -v && npm -v && npx --version && pnpm --version && yarn --version && bun --
 | `cmd/main` | PATH 组装（内置 Node.js + corepack shims + bunjs）+ 数据区环境变量 |
 | `scripts/prepare-node-runtime.sh` | 下载并校验 Node.js v26.15.0，生成 npm/npx/corepack wrapper |
 | `cmd/sync_corepack_runtime.sh` | 把 `corepack@0.36.0` 依赖同步进内置 runtime |
-| `manifest` | `install_dep_apps = nodejs_v24:bunjs` 声明依赖 |
+| `manifest` | `install_dep_apps = bunjs` 声明依赖；Node.js 26 完整内置 |
 | `docs/upstream-sync-checklist.md` | 同步上游后验证这些命令的检查项 |
 
 ---
@@ -113,7 +112,7 @@ node -v && npm -v && npx --version && pnpm --version && yarn --version && bun --
 - **`pnpm: command not found`**：corepack shims 目录未加 PATH。检查
   `/var/apps/dsh/target/server/runtime/lib/node_modules/corepack/shims` 是否存在。
 - **`bun: command not found`**：bunjs 依赖未装或未加 PATH。确认 `manifest` 声明
-  `install_dep_apps = nodejs_v24:bunjs`，且 `/var/apps/bunjs/target/bin/bun` 存在。
+  `install_dep_apps = bunjs`，且 `/var/apps/bunjs/target/bin/bun` 存在。
 - **npm 全局装到 `/home/<user>`**：`npm_config_prefix` 未设置。确认指向
   `DSH_HOME/.npm-global`。
 - **pnpm/yarn 每次重新下载**：`COREPACK_HOME` 未持久化。确认指向 `DSH_HOME/.corepack`。

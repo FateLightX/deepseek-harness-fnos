@@ -21,12 +21,10 @@ set -uo pipefail
 NODE=""
 for cand in /var/apps/dsh/target/server/runtime/bin/node /var/apps/dsh/server/runtime/bin/node \
             "$(find /vol*/@appcenter/dsh/server/runtime/bin -maxdepth 1 -name node -type f 2>/dev/null | head -1)" \
-            /var/apps/nodejs_v24/target/bin/node \
-            "$(find /vol*/@appcenter/nodejs_v24 -maxdepth 3 -name node -type f 2>/dev/null | head -1)" \
             "$(command -v node 2>/dev/null)"; do
     [ -x "$cand" ] && NODE="$cand" && break
 done
-[ -n "$NODE" ] || { echo "❌ 未找到 node (dsh runtime / nodejs_v24 均不可用)"; exit 1; }
+[ -n "$NODE" ] || { echo "❌ 未找到 node (dsh 内置 runtime 不可用)"; exit 1; }
 echo "==> node: $NODE"
 
 # ---- 定位 0.3 Authentication Provider / 旧版 client-connection ----

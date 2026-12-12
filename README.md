@@ -32,7 +32,7 @@
 
 > 版本号**严格对齐上游** `@deepseek-ai/dsh` 发行版（如 `0.3.0-rc.1`），本地修复不单独抬版本号。
 > 全部为**离线包**（内置对应架构的 `node_modules`、官方 Node.js `26.15.0`、`libatomic.so.1` 与 corepack），安装时无需联网拉取 dsh；0.3 依赖树更大，单个 fpk 会明显大于旧版。0.1.7 起 fpk 超过 Gitee 附件 100 MB 上限，**安装包只在 GitHub Release 提供**。
-> 依赖应用：安装时 fnOS 自动安装 **nodejs_v24** 与 **bunjs**（manifest `install_dep_apps`）。dsh 本身使用包内 Node.js 26.15.0，不受 fnOS 当前 Node 小版本限制；bunjs 继续提供 `bun`。
+> 依赖应用：只声明 **bunjs**（manifest `install_dep_apps = bunjs`）。Node.js 26.15.0、npm、npx、corepack 与 libatomic 全部随 fpk 内置，不再依赖或安装 fnOS `nodejs_v24`。
 > ARM 版在 `manylinux_2_28` 容器中编译原生模块，要求系统 glibc ≥ 2.28（fnOS ARM 设备为 Debian 12 / glibc 2.36）。
 
 ## 架构
@@ -311,7 +311,7 @@ gh workflow run build-dashboard-app.yml -f release_tag=v0.3.0-rc.1
 | `glibc_compat` | ARM 是否在 `manylinux_2_28` 容器内构建（仅 arm 生效） | `true` |
 | `release_tag` | 打包后自动上传 fpk 到该 tag 的 Release；留空只产出 artifacts（保留 14 天） | 空 |
 
-流程：校验 manifest 必需字段（`install_dep_apps` 含 nodejs_v24、`appname = dsh`、`version`）→ 准备内置 Node.js 26.15.0 → npm install + corepack runtime 同步 → 应用 runtime / crypto / settings 补丁（未命中即失败）→ 下载 fnpack 1.2.1 → 删除 symlink（fnpack 不支持）→ 设置 `manifest.platform` → 打 url / iframe 两个 fpk。
+流程：校验 manifest 必需字段（`install_dep_apps = bunjs`、`appname = dsh`、`version`）→ 准备内置 Node.js 26.15.0 → npm install + corepack runtime 同步 → 应用 runtime / crypto / settings 补丁（未命中即失败）→ 下载 fnpack 1.2.1 → 删除 symlink（fnpack 不支持）→ 设置 `manifest.platform` → 打 url / iframe 两个 fpk。
 
 **离线脚本**（NAS 本机；ARM 见 [docs/arm-build.md](docs/arm-build.md)）：
 

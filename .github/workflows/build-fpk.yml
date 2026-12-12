@@ -65,12 +65,13 @@ jobs:
         run: bash scripts/prepare-node-runtime.sh "${{ inputs.arch }}" app/server/runtime
 
       # ── manifest 必需字段校验 ─────────────────────────────────────────
-      # install_dep_apps 曾在升级时被误删 (3937309, 8/22-9/11 之间的包新装机
-      # 不会自动装 node24+bun), 此处硬校验防复发
+      # Node.js 26 完整内置于 fpk；fnOS 侧只保留 bunjs 依赖。
       - name: 校验 manifest 必需字段
         run: |
-          grep -qE '^install_dep_apps[[:space:]]*=.*nodejs_v24' manifest \
-            || { echo "ERROR: manifest 缺少 install_dep_apps=nodejs_v24 声明 (新装机将无 node)"; exit 1; }
+          grep -qE '^install_dep_apps[[:space:]]*=.*bunjs' manifest \
+            || { echo "ERROR: manifest 缺少 install_dep_apps=bunjs 声明"; exit 1; }
+          ! grep -qE '^install_dep_apps[[:space:]]*=.*nodejs_v24' manifest \
+            || { echo "ERROR: manifest 不应再依赖 nodejs_v24"; exit 1; }
           grep -qE '^appname[[:space:]]*=[[:space:]]*dsh$' manifest \
             || { echo "ERROR: appname 必须为 dsh (FN Connect 域名一致性)"; exit 1; }
           grep -qE '^version[[:space:]]*=' manifest \

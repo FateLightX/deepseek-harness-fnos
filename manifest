@@ -14,4 +14,4 @@ desktop_applaunchname = dsh.Application
 ctl_stop              = true
 checkport             = false
 micro_app             = true
-install_dep_apps      = nodejs_v24:bunjs
+install_dep_apps      = bunjs

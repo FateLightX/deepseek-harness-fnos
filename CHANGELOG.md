@@ -6,7 +6,7 @@
 
 ### 兼容性关键改动
 
-- **Node.js 最低版本提高至 `^24.22.3 || >=26.13.1`**：当前 fnOS `nodejs_v24` 为 24.15.0，不满足上游要求。本版统一在 x86 / ARM fpk 内内置官方 Node.js **26.15.0**（含 npm / npx），并通过 `corepack@0.36.0` 依赖继续提供 pnpm / yarn；启动时优先使用包内运行时，fnOS `nodejs_v24` 仅保留兼容回退。
+- **Node.js 最低版本提高至 `^24.22.3 || >=26.13.1`**：当前 fnOS `nodejs_v24` 为 24.15.0，不满足上游要求。本版统一在 x86 / ARM fpk 内内置官方 Node.js **26.15.0**（含 npm / npx），并通过 `corepack@0.36.0` 依赖继续提供 pnpm / yarn；manifest 已移除 `nodejs_v24`，只保留 `bunjs`。
 - **浏览器鉴权改为 Connection Authentication Provider**：0.3 移除了旧 `isAuthenticated` 锚点，新增 `@deepseek-ai/dsh-host-authentication-token`。`cmd/patch_runtime_compat.js` 在 Provider 入口返回 `connection.browserPeer`，继续以 Host / Origin 信任围栏作为认证边界，解决 fnOS 静态桌面入口 401。
 - **Cordis 升级至 4.x / Session 与插件接口调整**：第三方插件跨大版本可能不兼容，升级前请记录插件名单；启动失败时先移出旧插件，再按上游 upgrade guide 迁移。
 - **上游统一网关与 Web 远程连接增强**：本包仍推荐 fnOS 统一网关 `/app/dsh`；直接暴露 28000 / 28001 时没有额外登录页，只依赖信任围栏，请勿直接映射到公网。
@@ -16,6 +16,7 @@
 - 新增 `cmd/patch_runtime_compat.js`，统一处理 0.3 Authentication Provider、附件持久化边界（issue #9）和 webserver `0.0.0.0` wildcard 校验；构建、安装、升级、启动四处幂等执行并硬校验锚点。
 - 新增 `scripts/prepare-node-runtime.sh`：按 x86 / ARM 下载官方 Node.js v26.15.0 与 Debian `libatomic1`，校验 SHA-256，生成无 symlink 的 npm / npx wrapper；新增 `cmd/sync_corepack_runtime.sh` 把 corepack 依赖同步进内置 runtime，兼容 fnpack 打包限制。
 - Node 26 官方二进制依赖 `libatomic.so.1`，部分 fnOS 未安装该共享库；runtime wrapper 与 `cmd/main` 自动设置 `LD_LIBRARY_PATH`，避免 `libatomic.so.1: cannot open shared object file`。
+- `manifest` 的 `install_dep_apps` 从 `nodejs_v24:bunjs` 收敛为 `bunjs`；启动、在线安装、升级和 401 热修都不再寻找 fnOS Node 24。
 - `cmd/main` 优先运行 fpk 内置的精确 dsh 版本，避免宿主机全局旧版 `dsh` 抢占；Agent 环境的 `node` / `npm` / `npx` / `corepack` 均来自内置运行时。
 - 管理面板读取官方 bundle 的 `dsh.bundle.platforms`，隐藏并拒绝安装当前 Linux 平台不支持的插件（如 macOS / Windows 专用 CUA bundle），避免重演插件树启动失败。
 - `build-fpk.yml` 使用 Node.js 26.15.0 构建，并在打包前硬校验内置 runtime、corepack、auth bypass、附件、wildcard 和 settings 补丁。

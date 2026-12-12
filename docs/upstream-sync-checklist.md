@@ -102,7 +102,7 @@ grep '"version"' app/server/node_modules/@deepseek-ai/dsh/package.json   # 上�
 
 fpk 内置 Node.js 26.15.0；Node 26 官方包不带 corepack，因此 `app/server/package.json` 单独固定 `corepack@0.36.0`，启动前由 `cmd/sync_corepack_runtime.sh` 同步到 runtime。dsh 的 agent 环境应能用 `pnpm`/`yarn`/`bun`。
 
-依赖声明：`manifest` 的 `install_dep_apps = nodejs_v24:bunjs`（fnOS 自动装/启用 node + bun）。
+依赖声明：`manifest` 的 `install_dep_apps = bunjs`；Node.js 26 完整内置，不再安装 fnOS `nodejs_v24`。
 
 验证（安装后）：
 ```bash
@@ -114,7 +114,7 @@ node -v && npm -v && pnpm --version && yarn --version && bun --version
 ```bash
 grep -c 'corepack' cmd/main        # 期望 ≥1 (pnpm/yarn shims)
 grep -c 'bunjs' cmd/main           # 期望 ≥1 (bun PATH)
-grep 'install_dep_apps' manifest   # 期望 nodejs_v24:bunjs
+grep 'install_dep_apps' manifest   # 期望 bunjs
 ```
 
 ## 0.3.0-rc.1 同步验证结果（2026-12-12）

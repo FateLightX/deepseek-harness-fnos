@@ -102,13 +102,8 @@ if [ -n "${BUNDLED_NODE}" ]; then
     BUNDLED_LIB="$(dirname "${BUNDLED_NODE}")/../lib"
     export LD_LIBRARY_PATH="${BUNDLED_LIB}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
 fi
-# fnOS 依赖应用标准接入: /var/apps/<dep>/target 软链保证存在 (无论卷); fallback 到应用卷
-if [ -z "${BUNDLED_NODE}" ]; then
-    [ -x /var/apps/nodejs_v24/target/bin/npm ] && NPM=/var/apps/nodejs_v24/target/bin/npm
-    [ -x "${APP_VOL}/@appcenter/nodejs_v24/bin/npm" ] && NPM="${APP_VOL}/@appcenter/nodejs_v24/bin/npm"
-fi
 NODE_BIN=""
-for cand in "${BUNDLED_NODE}" /var/apps/nodejs_v24/target/bin/node "${APP_VOL}/@appcenter/nodejs_v24/bin/node" /usr/bin/node; do
+for cand in "${BUNDLED_NODE}" /usr/bin/node; do
     [ -x "$cand" ] && NODE_BIN="$cand" && break
 done
 # 离线 dsh 包 (随 fpk 打包在 app/server, 安装后解压在 ${TRIM_APPDEST}/server)
@@ -116,8 +111,6 @@ DSH_JS=""
 for cand in "${APP_DIR}/target/server/node_modules/@deepseek-ai/dsh/lib/bin.js" \
             "${APP_DIR}/server/node_modules/@deepseek-ai/dsh/lib/bin.js" \
             "${APP_DIR}/node_modules/@deepseek-ai/dsh/lib/bin.js" \
-            /var/apps/nodejs_v24/target/lib/node_modules/@deepseek-ai/dsh/lib/bin.js \
-            "${APP_VOL}/@appcenter/nodejs_v24/lib/node_modules/@deepseek-ai/dsh/lib/bin.js" \
             /usr/local/lib/node_modules/@deepseek-ai/dsh/lib/bin.js; do
     [ -f "$cand" ] && DSH_JS="$cand" && break
 done
@@ -193,7 +186,7 @@ find_dsh_bin() {
         DSH_ARGS="${DSH_JS}"
         return 0
     fi
-    for cand in "${DSH_BIN}" /var/apps/nodejs_v24/target/bin/dsh "${APP_VOL}/@appcenter/nodejs_v24/bin/dsh" /usr/local/bin/dsh /usr/bin/dsh; do
+    for cand in "${DSH_BIN}" /usr/local/bin/dsh /usr/bin/dsh; do
         if [ -x "${cand}" ]; then
             DSH_BIN="${cand}"
             return 0
@@ -515,7 +508,7 @@ elif old4 in s or old4b in s:
     print("WARNING: browser-auth patch did not apply — desktop entry will 401 until token URL visited")
 PATCHPY
 2>&1)
-        # python3 不可用/失败时用 node 兜底 (dsh 硬依赖 nodejs_v24, 必存在);
+        # python3 不可用/失败时用内置 Node 26 兜底;
         # 部分 fnOS 环境 /usr/bin/python3 缺失曾致补丁静默失败 → 桌面 401
         if [ -z "$patch_out" ] || echo "$patch_out" | grep -qi "error\|traceback\|not found"; then
             log "privileged-fence patch: python3 不可用或失败, 尝试 node 兜底"
