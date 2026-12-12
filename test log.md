@@ -20,7 +20,15 @@
 | 面板平台过滤 | ✅ `DSH_PLATFORM=linux` 下拒绝安装 `@deepseek-ai/dsh-cua-bundle`（platforms: darwin / win32），插件列表也不再展示 |
 | 内置 Node.js 资产 | ✅ v26.15.0 x64 运行时，npm 11.21.3；Node 26 已移除内置 corepack，由 `corepack@0.36.0` 依赖同步到 runtime，无 symlink |
 
-> 待 GitHub Actions 双架构 fpk 构建与 fnOS 真机安装验证。
+### GitHub Actions 双架构构建
+
+| 架构 | Run | 结果 | Artifact |
+|---|---|---|---|
+| x86 | `48997587206` | ✅ success（1m53s） | `dsh-fpk-x86-17bbac9`，约 546 MB |
+| ARM | `48997582969` | ✅ success（2m55s） | `dsh-fpk-arm-17bbac9`，约 573 MB |
+
+> 构建提交 `17bbac94dddf8a09919324591433a32a2fd0d49f`。两个 run 均完成 Node 26.15.0 runtime、corepack sync、runtime compat、polyfill、settings、fnpack url/iframe 打包与 Artifact 上传；未创建 Release。
+> 待 fnOS 真机安装验证。
 
 ---
 
