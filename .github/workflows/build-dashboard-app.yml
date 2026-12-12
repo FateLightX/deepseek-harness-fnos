@@ -1,3 +1,4 @@
+# Build the companion dashboard fpk for FateLightX/deepseek-harness-fnos.
 name: Build DSH Dashboard Companion App (dsh-dashboard.fpk)
 
 on:
