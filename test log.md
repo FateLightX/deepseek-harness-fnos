@@ -52,6 +52,17 @@ fnOS `10.0.0.5` 首次启动发现 Node 26 官方二进制依赖 `libatomic.so.1
 | x86 | `49002445579` | ✅ success（1m58s） | `dsh-fpk-x86-f013537`，约 549 MB |
 | ARM | `49002453543` | ✅ success（3m19s） | `dsh-fpk-arm-f013537`，约 547 MB |
 
+### 移除 nodejs_v24 依赖
+
+- `manifest` 已改为 `install_dep_apps = bunjs`
+- `cmd/main`、安装、升级、401 热修和 dashboard 均不再探测 `/var/apps/nodejs_v24`
+- 当前 NAS manifest 已同步更新，重启后仍使用内置 Node `v26.15.0`
+
+| 架构 | Run | 结果 | Artifact |
+|---|---|---|---|
+| x86 | `49006153965` | ✅ success（2m8s） | `dsh-fpk-x86-3d02a99`，约 549 MB |
+| ARM | `49006155785` | ✅ success（2m53s） | `dsh-fpk-arm-3d02a99`，约 547 MB |
+
 ---
 
 ## 0.1.5-rc.2 (2026-09-13)
