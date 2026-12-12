@@ -30,6 +30,27 @@
 > 构建提交 `17bbac94dddf8a09919324591433a32a2fd0d49f`。两个 run 均完成 Node 26.15.0 runtime、corepack sync、runtime compat、polyfill、settings、fnpack url/iframe 打包与 Artifact 上传；未创建 Release。
 > 待 fnOS 真机安装验证。
 
+### libatomic 真机修复（2026-12-13）
+
+fnOS `10.0.0.5` 首次启动发现 Node 26 官方二进制依赖 `libatomic.so.1`，但系统未安装 `libatomic1`。修复后验证：
+
+| 检查项 | 结果 |
+|---|---|
+| 内置库 | ✅ `runtime/lib/libatomic.so.1`（Debian bookworm amd64） |
+| Node 动态链接 | ✅ `ldd` 显示 `libatomic.so.1 => runtime/lib/libatomic.so.1`，无 `not found` |
+| 运行时版本 | ✅ Node `v26.15.0` / npm `11.21.3` / corepack `0.36.0` |
+| dsh 服务 | ✅ pid `2314521`，`health=OK`，监听 `28000` |
+| 管理面板 | ✅ pid `2314576`，监听 `28001` |
+| HTTP | ✅ `http://10.0.0.5:28000/` 与 `:28001/` 均返回 200 |
+| Chromium 清理 | ✅ 旧 DSH Playwright Chromium 进程已终止 |
+
+### libatomic 修复后 CI
+
+| 架构 | Run | 结果 | Artifact |
+|---|---|---|---|
+| x86 | `49002445579` | ✅ success（1m58s） | `dsh-fpk-x86-f013537`，约 549 MB |
+| ARM | `49002453543` | ✅ success（3m19s） | `dsh-fpk-arm-f013537`，约 547 MB |
+
 ---
 
 ## 0.1.5-rc.2 (2026-09-13)
