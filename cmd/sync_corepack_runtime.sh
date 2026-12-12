@@ -30,13 +30,22 @@ else
     echo "corepack runtime: synced"
 fi
 
-cat > "${RUNTIME}/bin/corepack" <<EOF
+write_wrapper() {
+    local name="$1" script="$2"
+    cat > "${RUNTIME}/bin/${name}" <<EOF
 #!/bin/sh
 set -eu
 BIN_DIR=\$(CDPATH= cd -- "\$(dirname -- "\$0")" && pwd)
-exec "\$BIN_DIR/node" "\$BIN_DIR/../lib/node_modules/corepack/dist/corepack.js" "\$@"
+LIB_DIR="\$BIN_DIR/../lib"
+export LD_LIBRARY_PATH="\$LIB_DIR\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}"
+exec "\$BIN_DIR/node" "\$BIN_DIR/../lib/node_modules/${script}" "\$@"
 EOF
-chmod 755 "${RUNTIME}/bin/corepack"
+    chmod 755 "${RUNTIME}/bin/${name}"
+}
+
+write_wrapper npm "npm/bin/npm-cli.js"
+write_wrapper npx "npm/bin/npx-cli.js"
+write_wrapper corepack "corepack/dist/corepack.js"
 
 if [ "${SKIP_RUNTIME_EXEC:-0}" != "1" ]; then
     echo "corepack version: $("${RUNTIME}/bin/corepack" --version)"

@@ -45,6 +45,9 @@ if [ ! -f "${DSH_OFFLINE}" ]; then
     done
     if [ -n "${NODE_DIR}" ]; then
         export PATH="${NODE_DIR}:${PATH}"
+        if [ -f "${NODE_DIR}/../lib/libatomic.so.1" ]; then
+            export LD_LIBRARY_PATH="${NODE_DIR}/../lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+        fi
         # 低内存设备 (R2S 等 1GB) 防 OOM: 单线程编译 + 限制 node 堆内存
         export npm_config_jobs=1
         export NODE_OPTIONS="--max-old-space-size=512"
@@ -67,6 +70,9 @@ for cand in "${APP_DIR}/target/server/runtime/bin/node" "${APP_DIR}/server/runti
             /var/apps/nodejs_v24/target/bin/node "${APP_VOL}/@appcenter/nodejs_v24/bin/node"; do
     [ -x "$cand" ] && COMPAT_NODE="$cand" && break
 done
+if [ -n "${COMPAT_NODE}" ] && [ -f "$(dirname "${COMPAT_NODE}")/../lib/libatomic.so.1" ]; then
+    export LD_LIBRARY_PATH="$(dirname "${COMPAT_NODE}")/../lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+fi
 if [ -f "${COMPAT_SCRIPT}" ] && [ -n "${COMPAT_NODE}" ]; then
     echo "[$(date '+%F %T')] applying runtime compatibility patches..." >> "${LOG}"
     "${COMPAT_NODE}" "${COMPAT_SCRIPT}" "${APP_DIR}" >> "${LOG}" 2>&1

@@ -20,7 +20,7 @@
 | `bun` | bunjs 依赖应用 | 1.3.9 | - |
 | `corepack` | fpk 内置 corepack 依赖 | 0.36.0 | - |
 
-> **运行时来源**：`app/server/runtime/` 由 `scripts/prepare-node-runtime.sh` 下载官方 Node.js v26.15.0 并校验 SHA-256。Node 26 官方包已不含 Corepack，`cmd/sync_corepack_runtime.sh` 从 `corepack@0.36.0` 依赖同步到 runtime。上游要求 `^24.22.3 || >=26.13.1`，因此不再依赖 fnOS `nodejs_v24` 的具体小版本。
+> **运行时来源**：`app/server/runtime/` 由 `scripts/prepare-node-runtime.sh` 下载官方 Node.js v26.15.0 与 Debian `libatomic1` 并校验 SHA-256。Node 26 官方包已不含 Corepack，`cmd/sync_corepack_runtime.sh` 从 `corepack@0.36.0` 依赖同步到 runtime。上游要求 `^24.22.3 || >=26.13.1`，因此不再依赖 fnOS `nodejs_v24` 的具体小版本。
 
 ---
 

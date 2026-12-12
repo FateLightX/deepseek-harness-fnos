@@ -151,7 +151,7 @@ fi
 ## 9. 注意事项
 
 - **在线安装耗时**：原生模块（node-pty/sharp 等）编译可能 5~20 分钟，属正常。
-- **ARM64 Node.js 运行时**：离线包内置官方 `linux-arm64` Node.js 26.15.0 + corepack，不再依赖 fnOS `nodejs_v24` 的 Node 小版本。
+- **ARM64 Node.js 运行时**：离线包内置官方 `linux-arm64` Node.js 26.15.0、`libatomic.so.1` 与 corepack，不再依赖 fnOS `nodejs_v24` 的 Node 小版本。
 - **install_callback 兼容**：x86 离线版（有 node_modules）走离线路径，不受在线兜底影响。
 - **低内存设备**：在线安装设置 `NODE_OPTIONS=--max-old-space-size=512`、`npm_config_jobs=1` 防 OOM。
 - **安全**：settings 前端 patch 解除上游 loopback-only 限制，建议配合 FN Connect 鉴权 / 网络访问控制。

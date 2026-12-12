@@ -28,9 +28,10 @@ dsh 应用以 **`dsh` 用户**运行，但：
 /var/apps/dsh/target/server/runtime/bin/npx
 /var/apps/dsh/target/server/runtime/bin/corepack
 /var/apps/dsh/target/server/runtime/lib/node_modules/corepack/shims/
+/var/apps/dsh/target/server/runtime/lib/libatomic.so.1
 ```
 
-`cmd/main` 首先选择这个运行时；不存在时才回退 fnOS 依赖应用。
+`cmd/main` 首先选择这个运行时，并自动把 `runtime/lib` 加入 `LD_LIBRARY_PATH`；不存在时才回退 fnOS 依赖应用。
 
 ## 3. fnOS 依赖应用的标准接入（兼容回退）
 

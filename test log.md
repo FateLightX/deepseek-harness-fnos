@@ -18,7 +18,7 @@
 | WebSocket 认证 | ✅ 可信 Host/Origin 下 `/api/remote.mux` 返回 101；伪造 Origin 返回 403 |
 | `cmd/main` 生命周期 | ✅ 模拟 fnOS 目录布局启动：Node 26 runtime、corepack 0.36.0 同步、runtime compat 幂等，dsh / 面板 / proxy socket 全部就绪，`stop` 后无监听残留 |
 | 面板平台过滤 | ✅ `DSH_PLATFORM=linux` 下拒绝安装 `@deepseek-ai/dsh-cua-bundle`（platforms: darwin / win32），插件列表也不再展示 |
-| 内置 Node.js 资产 | ✅ v26.15.0 x64 运行时，npm 11.21.3；Node 26 已移除内置 corepack，由 `corepack@0.36.0` 依赖同步到 runtime，无 symlink |
+| 内置 Node.js 资产 | ✅ v26.15.0 x64 运行时，npm 11.21.3；Node 26 已移除内置 corepack，由 `corepack@0.36.0` 依赖同步到 runtime；同时内置 Debian `libatomic.so.1`，无 symlink |
 
 ### GitHub Actions 双架构构建
 

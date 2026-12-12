@@ -98,6 +98,10 @@ for cand in "${APP_DIR}/target/server/runtime/bin/node" "${APP_DIR}/server/runti
     [ -x "$cand" ] && BUNDLED_NODE="$cand" && break
 done
 [ -n "${BUNDLED_NODE}" ] && NPM="$(dirname "${BUNDLED_NODE}")/npm"
+if [ -n "${BUNDLED_NODE}" ]; then
+    BUNDLED_LIB="$(dirname "${BUNDLED_NODE}")/../lib"
+    export LD_LIBRARY_PATH="${BUNDLED_LIB}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+fi
 # fnOS 依赖应用标准接入: /var/apps/<dep>/target 软链保证存在 (无论卷); fallback 到应用卷
 if [ -z "${BUNDLED_NODE}" ]; then
     [ -x /var/apps/nodejs_v24/target/bin/npm ] && NPM=/var/apps/nodejs_v24/target/bin/npm

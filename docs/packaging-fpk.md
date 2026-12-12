@@ -107,7 +107,7 @@ webserver wildcard 校验；`cmd/main` 启动时还负责 `cordis.patch.yml`、`
 bash scripts/build-x86-offline.sh              # url + iframe 两个 fpk
 ```
 
-依赖：curl、xz、fnpack、python3。`scripts/prepare-node-runtime.sh` 自动下载官方 Node.js v26.15.0 并校验 SHA-256；Node 26 不附带 corepack，`cmd/sync_corepack_runtime.sh` 会从 npm 依赖同步。npm 堆内存已内置 `--max-old-space-size=4096`（依赖树大，默认 1024 会 OOM）。
+依赖：curl、xz、ar、fnpack、python3。`scripts/prepare-node-runtime.sh` 自动下载官方 Node.js v26.15.0 与 Debian `libatomic1` 并校验 SHA-256；Node 26 不附带 corepack，`cmd/sync_corepack_runtime.sh` 会从 npm 依赖同步。npm 堆内存已内置 `--max-old-space-size=4096`（依赖树大，默认 1024 会 OOM）。
 
 > ⚠️ **fnpack 版本坑（2026-09-11 踩过）**：NAS 本地的 fnpack 1.2.4 拒绝预发布版本号（`Invalid version "0.1.5-rc.1". Expected format: x.y.z[-r]`），而 CI 用的 1.2.1 接受。rc/alpha 版本 NAS 打包时用 1.2.1：
 > ```bash

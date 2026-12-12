@@ -101,6 +101,9 @@ jobs:
       - name: 校验 @deepseek-ai/dsh 就位
         run: |
           bash cmd/sync_corepack_runtime.sh app/server
+          export LD_LIBRARY_PATH="$PWD/app/server/runtime/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          test -s app/server/runtime/lib/libatomic.so.1
+          ldd app/server/runtime/bin/node | grep -F 'libatomic.so.1 =>'
           cd app/server
           ls -la node_modules/@deepseek-ai/dsh/lib/bin.js 2>&1 || echo "WARN: bin.js not found"
           runtime/bin/node --version | grep -Fx 'v26.15.0'

@@ -68,6 +68,7 @@ echo "==> 版本: ${VERSION}"
 # ---- 1.5 准备内置 Node.js 运行时 (统一使用 Node 26) ----
 bash scripts/prepare-node-runtime.sh x86 app/server/runtime
 export PATH="${SRC_DIR}/app/server/runtime/bin:${PATH}"
+export LD_LIBRARY_PATH="${SRC_DIR}/app/server/runtime/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
 echo "==> 构建 Node: $(node --version), npm $(npm --version)"
 
 # ---- 2. npm install 生成 node_modules ----

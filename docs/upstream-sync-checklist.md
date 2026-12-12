@@ -35,6 +35,9 @@ grep -c 'dsh-fnos: do not sync ancestor outside dsh home' \
   @deepseek-ai/dsh-attachment-local/lib/index.js                                  # 期望 1
 grep -c 'dsh-fnos: allow 0.0.0.0 bind' \
   @deepseek-ai/dsh-host-webserver/lib/index.js                                    # 期望 1
+
+# [2c] Node 26 共享库
+test -f runtime/lib/libatomic.so.1                                                # 期望存在
 ```
 
 ### 2. 重建（幂等补丁自动应用）
