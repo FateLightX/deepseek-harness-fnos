@@ -1,5 +1,33 @@
 # CHANGELOG
 
+## 🚀 0.3.0-rc.1 (2026-12-12)
+
+> 升级上游 `@deepseek-ai/dsh` 至 **0.3.0-rc.1**。这是 0.3 系列首个 RC，包含 Cordis 4、连接器/MCP、代码审阅、会话状态、Web 远程连接与大量插件接口调整。
+
+### 兼容性关键改动
+
+- **Node.js 最低版本提高至 `^24.22.3 || >=26.13.1`**：当前 fnOS `nodejs_v24` 为 24.15.0，不满足上游要求。本版统一在 x86 / ARM fpk 内内置官方 Node.js **26.15.0**（含 npm / npx），并通过 `corepack@0.36.0` 依赖继续提供 pnpm / yarn；启动时优先使用包内运行时，fnOS `nodejs_v24` 仅保留兼容回退。
+- **浏览器鉴权改为 Connection Authentication Provider**：0.3 移除了旧 `isAuthenticated` 锚点，新增 `@deepseek-ai/dsh-host-authentication-token`。`cmd/patch_runtime_compat.js` 在 Provider 入口返回 `connection.browserPeer`，继续以 Host / Origin 信任围栏作为认证边界，解决 fnOS 静态桌面入口 401。
+- **Cordis 升级至 4.x / Session 与插件接口调整**：第三方插件跨大版本可能不兼容，升级前请记录插件名单；启动失败时先移出旧插件，再按上游 upgrade guide 迁移。
+- **上游统一网关与 Web 远程连接增强**：本包仍推荐 fnOS 统一网关 `/app/dsh`；直接暴露 28000 / 28001 时没有额外登录页，只依赖信任围栏，请勿直接映射到公网。
+
+### 本地适配
+
+- 新增 `cmd/patch_runtime_compat.js`，统一处理 0.3 Authentication Provider、附件持久化边界（issue #9）和 webserver `0.0.0.0` wildcard 校验；构建、安装、升级、启动四处幂等执行并硬校验锚点。
+- 新增 `scripts/prepare-node-runtime.sh`：按 x86 / ARM 下载官方 Node.js v26.15.0，校验 SHA-256，生成无 symlink 的 npm / npx wrapper；新增 `cmd/sync_corepack_runtime.sh` 把 corepack 依赖同步进内置 runtime，兼容 fnpack 打包限制。
+- `cmd/main` 优先运行 fpk 内置的精确 dsh 版本，避免宿主机全局旧版 `dsh` 抢占；Agent 环境的 `node` / `npm` / `npx` / `corepack` 均来自内置运行时。
+- 管理面板读取官方 bundle 的 `dsh.bundle.platforms`，隐藏并拒绝安装当前 Linux 平台不支持的插件（如 macOS / Windows 专用 CUA bundle），避免重演插件树启动失败。
+- `build-fpk.yml` 使用 Node.js 26.15.0 构建，并在打包前硬校验内置 runtime、corepack、auth bypass、附件、wildcard 和 settings 补丁。
+- 离线安装 / 在线兜底版本改为精确 `@deepseek-ai/dsh@0.3.0-rc.1`；文档与命令兼容矩阵同步更新。
+
+### 上游主要更新（节选）
+
+- 新增代码审阅页面、MCP / CLI 连接器管理、Web 远程连接（二维码 / 设备配对）、会话状态面板、已读状态与更多 IM / 语音 / 会话插件。
+- 工作树、子智能体、上下文压缩、移动端、模型设置、插件市场、文件预览与终端交互大量增强。
+- 升级 Cordis 4、React 19，重构 Session / Agent / 工具注册表 / PTC / 前端插件加载接口。
+
+完整说明见 [上游 Release](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.1)。
+
 ## 🚀 0.2.2-rc.5.1 (2026-12-10)
 
 > 上游 `@deepseek-ai/dsh` 仍为 **0.2.2-rc.5**（无新 rc），本版为本地修复重发布；版本号按构建段规则递增，避免 fnOS 对同版本/rc 号静默跳过。

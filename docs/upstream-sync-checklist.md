@@ -11,7 +11,7 @@
 | # | 补丁 | 位置 | 失效症状 |
 |---|------|------|---------|
 | 1 | `crypto.randomUUID` polyfill | `dsh-web-frontend/dist/index.html` `<head>` | `crypto.randomUUID is not a function`，页面白屏/报错 |
-| 2 | 特权 API 403 fence 放宽 | `dsh-client-connection/lib/index.js`（3 处 `[]`→trustedHosts） | `transport failure for /api/settings.describe: HTTP 403` |
+| 2 | 0.3 Authentication Provider 放行 | `dsh-host-authentication-token/lib/index.js`（Provider 返回 `connection.browserPeer`） | 桌面入口 / API 401，提示 reopen launch URL |
 | 3 | `--trusted-host` 默认加 `fnos.net` | `cmd/main` | FN Connect 域名访问 API 403 |
 | 4 | `trusted_hosts.conf` 自动清理非法格式 | `cmd/main` | 带 `http://`/尾斜杠条目致整个信任列表加载失败 → 全 403 |
 | 5 | 局域网直连：`--trusted-host <LAN IP>` | `cmd/main` | 局域网访问 API 403 |
@@ -26,19 +26,25 @@ cd '/vol1/1000/fnOS App/build/dsh-fnos/app/server/node_modules/'
 # [1] crypto polyfill
 grep -c 'randomUUID' @deepseek-ai/dsh-web-frontend/dist/index.html    # 期望 ≥1
 
-# [2] 特权 API fence
-grep -c 'isTrustedApiRequest(request, trustedHosts)' @deepseek-ai/dsh-client-connection/lib/index.js   # 期望 ≥1
-grep -c 'isTrustedApiRequest(request, \[\]))' @deepseek-ai/dsh-client-connection/lib/index.js          # 期望 0（残留旧钉扎）
+# [2] 0.3 Authentication Provider
+grep -c 'dsh-fnos: trust fence is the authentication boundary' \
+  @deepseek-ai/dsh-host-authentication-token/lib/index.js                         # 期望 1
+
+# [2b] 附件持久化 + webserver wildcard
+grep -c 'dsh-fnos: do not sync ancestor outside dsh home' \
+  @deepseek-ai/dsh-attachment-local/lib/index.js                                  # 期望 1
+grep -c 'dsh-fnos: allow 0.0.0.0 bind' \
+  @deepseek-ai/dsh-host-webserver/lib/index.js                                    # 期望 1
 ```
 
 ### 2. 重建（幂等补丁自动应用）
 
-`cmd/main` 的 `start_dsh()` 已在启动前**幂等**应用补丁 #2/#4。构建 fpk 前再显式跑一次：
+`cmd/main` 的 `start_dsh()` 已在启动前**幂等**应用补丁。构建 fpk 前再显式跑一次：
 
 ```bash
 cd '/vol1/1000/fnOS App/build/dsh-fnos/'
-python3 scripts/patch_privileged_fence.py \
-  app/server/node_modules/@deepseek-ai/dsh-client-connection/lib/index.js
+node cmd/patch_runtime_compat.js app/server
+bash cmd/sync_corepack_runtime.sh app/server
 python3 scripts/inject_crypto_polyfill.py \
   app/server/node_modules/@deepseek-ai/dsh-web-frontend/dist/index.html
 ```
@@ -49,25 +55,29 @@ python3 scripts/inject_crypto_polyfill.py \
 # 3a. crypto polyfill 已注入（页面源码含 polyfill）
 curl -s http://<NAS_IP>:28000/ | grep -c randomUUID          # 期望 ≥1
 
-# 3b. 特权 API 不再 403（局域网 Host + Origin 模拟浏览器）
+# 3b. 无 Cookie 打开根页面（0.3 Provider 放行，不应 401）
+curl -s -o /dev/null -w '%{http_code}\n' http://<NAS_IP>:28000/   # 期望 200
+
+# 3c. 信任围栏内 API 已过认证层（0.3 端点随版本变化，404/200 均可，不应 401）
 curl -s -o /dev/null -w '%{http_code}\n' \
   -H 'Host: <NAS_IP>:28000' -H 'Origin: http://<NAS_IP>:28000' \
   -H 'sec-fetch-site: same-origin' -H 'Content-Type: application/json' -d '{}' \
-  -X POST http://127.0.0.1:28000/api/settings.describe       # 期望 200（不是 403）
+  -X POST http://127.0.0.1:28000/api/__compat_probe           # 期望 404（不是 401）
 
-# 3c. trusted-host 列表含 LAN IP + fnos.net (注意: 现在用单个 --trusted-host flag 拼所有值,
+# 3d. trusted-host 列表含 LAN IP + fnos.net (注意: 现在用单个 --trusted-host flag 拼所有值,
 #     因为 dsh 的 --trusted-host <authority...> 是 variadic, 重复 flag 只保留最后一个)
 ps aux | grep 'dsh.*web' | grep -v grep | grep -oE 'trusted-host .*' | head -1
 # 期望单条 trusted-host 后跟所有值: <LAN IP> ... fnos.net ... dsh.<FNID>.fnos.net
 
-# 3d. WebSocket 握手验证 (公网/FN ID 域访问不再 403)
+# 3e. WebSocket 握手验证 (公网/FN ID 域访问不再 403)
 #     期望 101 (不是 403): dsh.<FNID>.fnos.net
 curl -s -o /dev/null -w '%{http_code}\n' -m 5 \
-  -H 'Host: dsh.<FNID>.fnos.net' -H 'Connection: Upgrade' -H 'Upgrade: websocket' \
-  -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: x3JJHMbDL1EzLkh9GBhXDw==' \
-  http://127.0.0.1:28000/api/events.mux
+  -H 'Host: dsh.<FNID>.fnos.net' -H 'Origin: https://dsh.<FNID>.fnos.net' \
+  -H 'Connection: Upgrade' -H 'Upgrade: websocket' \
+  -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' \
+  http://127.0.0.1:28000/api/remote.mux
 
-# 3e. 浏览器实测: 打开 http://<NAS_IP>:28000, 设置页能加载模型/插件配置 (不白屏)
+# 3f. 浏览器实测: 打开 http://<NAS_IP>:28000, 设置页能加载模型/插件配置 (不白屏)
 ```
 
 ### 4. 版本号对齐
@@ -75,19 +85,19 @@ curl -s -o /dev/null -w '%{http_code}\n' -m 5 \
 ```bash
 grep '^version' manifest                    # fpk 版本
 grep '"version"' app/server/node_modules/@deepseek-ai/dsh/package.json   # 上游 dsh 版本
-# 二者应一致 (如 0.1.0-rc.7)
+# 二者应一致 (如 0.3.0-rc.1)
 ```
 
 ## 常见坑
 
-- **npm install 会覆盖 node_modules**：升级 dsh 后必须重跑补丁 #1/#2，再打包
+- **npm install 会覆盖 node_modules**：升级 dsh 后必须重跑 `cmd/patch_runtime_compat.js` 与构建期补丁
 - **fpk 重装会重写前端产物**：补丁必须内嵌进 fpk（patch 脚本随包携带），不能只改运行实例
 - **trusted_hosts.conf 里写了 `http://域名/`**：必须去掉 scheme 和尾斜杠，否则整个信任列表加载失败（404 秒杀现象 = 全 API 403）
 - **先看运行实例还是构建目录**：改完要分别确认 `/vol4/@appcenter/<app>/server/node_modules/`（运行）与构建目录 `app/server/node_modules/`（打包源）两处
 
 ## pnpm 集成（Agent 环境）
 
-nodejs_v24 自带 corepack，dsh 的 agent 环境（bash 工具）应能用 `pnpm`/`yarn`/`bun` 跑项目/装依赖。cmd/main 启动时把 corepack shims + bunjs bin 加入 PATH 并设 `COREPACK_HOME` 到数据区。
+fpk 内置 Node.js 26.15.0；Node 26 官方包不带 corepack，因此 `app/server/package.json` 单独固定 `corepack@0.36.0`，启动前由 `cmd/sync_corepack_runtime.sh` 同步到 runtime。dsh 的 agent 环境应能用 `pnpm`/`yarn`/`bun`。
 
 依赖声明：`manifest` 的 `install_dep_apps = nodejs_v24:bunjs`（fnOS 自动装/启用 node + bun）。
 
@@ -103,6 +113,19 @@ grep -c 'corepack' cmd/main        # 期望 ≥1 (pnpm/yarn shims)
 grep -c 'bunjs' cmd/main           # 期望 ≥1 (bun PATH)
 grep 'install_dep_apps' manifest   # 期望 nodejs_v24:bunjs
 ```
+
+## 0.3.0-rc.1 同步验证结果（2026-12-12）
+
+| 检查项 | 结果 | 处理 |
+|---|---|---|
+| Node.js 引擎 | `^24.22.3 \|\| >=26.13.1`，fnOS `nodejs_v24` 为 24.15.0 | fpk 内置官方 Node.js 26.15.0 |
+| Authentication Provider | 旧 `isAuthenticated` 锚点消失，新 Provider 位于 `dsh-host-authentication-token` | `cmd/patch_runtime_compat.js` 注入 owner Peer 放行 |
+| 附件持久化 | `ensureDurableDirectory(home, parse(home).root)` 仍存在 | 统一补丁改为 `home` 边界 |
+| webserver wildcard | `isWildcardAddress(parsed)` 校验仍存在 | 统一补丁放行 `0.0.0.0` |
+| Settings host mode | `SettingsDescribeMirror` 仍在 | Python 补丁写 native 标记 |
+| `--trusted-host` | 仍是 variadic CLI 参数 | `cmd/main` 单 flag 拼所有值 |
+
+本机 smoke：Node.js 26.15 加载 0.3.0-rc.1 包，应用补丁后根页面无 Cookie 返回 200，可信 Host/Origin 的探测 API 返回 404 而非 401。
 
 ## 0.1.2-rc.1 同步验证结果（2026-09-06）
 
@@ -168,8 +191,8 @@ grep -c 'fnos-fpk: browser token auth off'   /vol*/@appcenter/dsh/server/node_mo
 # 3. 没打上的常见根因: /usr/bin/python3 缺失 (cmd/main 补丁脚本依赖, 部分 fnOS 无)
 ls /usr/bin/python3 || echo "python3 缺失 → 根因确认"
 
-# 4. 立即热修 (不依赖 python3, 用 node; 从 Gitee raw 拉, 国内快):
-curl -sL https://gitee.com/techysy/deepseek-harness-fnos/raw/main/scripts/fix-browser-auth-401.sh | sudo bash
+# 4. 立即热修 (不依赖 python3, 用 node):
+curl -sL https://raw.githubusercontent.com/FateLightX/deepseek-harness-fnos/main/scripts/fix-browser-auth-401.sh | sudo bash
 
 # 5. 打完必须 应用中心 → dsh → 重启 (运行中进程仍带旧代码)
 ```

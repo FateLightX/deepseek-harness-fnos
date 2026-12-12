@@ -2,6 +2,28 @@
 
 > 记录开发/测试迭代的历史更新详情。正式功能点聚合见 `CHANGELOG.md`。
 
+## 0.3.0-rc.1 (2026-12-12)
+
+> 上游 0.3 首个 RC 适配。重点验证 Node.js 26.15.0 内置运行时和新版 Authentication Provider 补丁。
+
+### 本机包级 smoke
+
+| 检查项 | 结果 |
+|--------|------|
+| npm 包版本 | ✅ `@deepseek-ai/dsh@0.3.0-rc.1`，`engines.node = ^24.22.3 || >=26.13.1` |
+| runtime compat | ✅ Authentication Provider / attachment / wildcard bind 三个锚点全部命中 |
+| dsh web 启动 | ✅ Node.js 26.15 + 临时 `DSH_HOME`，监听 `127.0.0.1:28080`，无启动异常 |
+| 无 Cookie 根页面 | ✅ `GET /` 返回 200（旧版会 401） |
+| 信任围栏内 API | ✅ `POST /api/__compat_probe` 返回 404，而不是 401，说明已进入路由层 |
+| WebSocket 认证 | ✅ 可信 Host/Origin 下 `/api/remote.mux` 返回 101；伪造 Origin 返回 403 |
+| `cmd/main` 生命周期 | ✅ 模拟 fnOS 目录布局启动：Node 26 runtime、corepack 0.36.0 同步、runtime compat 幂等，dsh / 面板 / proxy socket 全部就绪，`stop` 后无监听残留 |
+| 面板平台过滤 | ✅ `DSH_PLATFORM=linux` 下拒绝安装 `@deepseek-ai/dsh-cua-bundle`（platforms: darwin / win32），插件列表也不再展示 |
+| 内置 Node.js 资产 | ✅ v26.15.0 x64 运行时，npm 11.21.3；Node 26 已移除内置 corepack，由 `corepack@0.36.0` 依赖同步到 runtime，无 symlink |
+
+> 待 GitHub Actions 双架构 fpk 构建与 fnOS 真机安装验证。
+
+---
+
 ## 0.1.5-rc.2 (2026-09-13)
 
 > 升级上游 `@deepseek-ai/dsh` 到 0.1.5-rc.2（npm `next`，rc.1→rc.2 小幅体验优化）。本版起 fpk 内置 28001 管理面板 + install_dep_apps 恢复 + 补丁 node 兜底（三者为首次进入发布包）。

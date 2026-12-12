@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Copy the packaged corepack dependency into the bundled Node.js runtime.
+set -euo pipefail
+
+ROOT="${1:-$(cd "$(dirname "$0")/.." && pwd)/app/server}"
+SERVER_DIR=""
+for cand in "${ROOT}" "${ROOT}/server" "${ROOT}/target/server"; do
+    if [ -f "${cand}/node_modules/corepack/dist/corepack.js" ] \
+        && [ -f "${cand}/runtime/bin/node" ]; then
+        SERVER_DIR="${cand}"
+        break
+    fi
+done
+
+[ -n "${SERVER_DIR}" ] || {
+    echo "ERROR: server/runtime or node_modules/corepack not found under ${ROOT}" >&2
+    exit 1
+}
+
+SRC="${SERVER_DIR}/node_modules/corepack"
+RUNTIME="${SERVER_DIR}/runtime"
+DEST="${RUNTIME}/lib/node_modules/corepack"
+mkdir -p "${RUNTIME}/bin" "${RUNTIME}/lib/node_modules"
+
+if [ -f "${DEST}/dist/corepack.js" ] && cmp -s "${SRC}/package.json" "${DEST}/package.json"; then
+    echo "corepack runtime: already synced"
+else
+    rm -rf "${DEST}"
+    cp -a "${SRC}" "${DEST}"
+    echo "corepack runtime: synced"
+fi
+
+cat > "${RUNTIME}/bin/corepack" <<EOF
+#!/bin/sh
+set -eu
+BIN_DIR=\$(CDPATH= cd -- "\$(dirname -- "\$0")" && pwd)
+exec "\$BIN_DIR/node" "\$BIN_DIR/../lib/node_modules/corepack/dist/corepack.js" "\$@"
+EOF
+chmod 755 "${RUNTIME}/bin/corepack"
+
+if [ "${SKIP_RUNTIME_EXEC:-0}" != "1" ]; then
+    echo "corepack version: $("${RUNTIME}/bin/corepack" --version)"
+fi

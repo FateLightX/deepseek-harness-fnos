@@ -3,7 +3,7 @@
 > 说明如何为 ARM / 多架构的飞牛 fnOS 打包 DeepSeek Harness（dsh）。
 > 采用飞牛官方标准的 `platform` 字段，交付 x86 离线版 + all 在线版两个 fpk。
 >
-> ⚠️ dsh 应用自托管 nodejs（依赖 nodejs_v24）的细节，见 **[dsh-nodejs.md](dsh-nodejs.md)**。
+> ⚠️ dsh 应用内置 Node.js 运行时（fnOS `nodejs_v24` 仅作兼容回退）的细节，见 **[dsh-nodejs.md](dsh-nodejs.md)**。
 
 ---
 
@@ -56,7 +56,8 @@ dsh-<version>-all.fpk    # 在线版（多架构通用）
 
 | 条件 | 说明 |
 |------|------|
-| **nodejs_v24** | `manifest` 的 `install_dep_apps = nodejs_v24`，安装时自动装（接入见 dsh-nodejs.md） |
+| **nodejs_v24** | `manifest` 的 `install_dep_apps = nodejs_v24`，保留为 fnOS 生态兼容回退；dsh 使用包内 Node.js 26.15.0 |
+| **Node.js runtime** | `scripts/prepare-node-runtime.sh arm` 下载 ARM64 官方 Node.js 26.15.0；`cmd/sync_corepack_runtime.sh` 同步 corepack |
 | **build-essential** | g++/make，编译 node-pty 等原生模块必需（在线版） |
 | **联网** | 安装时从 npm registry 拉取 `@deepseek-ai/dsh`（在线版） |
 
@@ -142,7 +143,7 @@ fi
 ### all 在线版（x86 或 ARM NAS）
 1. 应用中心安装 `dsh-<ver>-all.fpk`
 2. `install_callback` 检测无离线包 → 在线 `npm install`（针对当前架构编译）
-3. settings 前端 patch 自动应用
+3. runtime compat / settings 前端 patch 自动应用
 4. 安装完成
 
 ---
@@ -150,7 +151,7 @@ fi
 ## 9. 注意事项
 
 - **在线安装耗时**：原生模块（node-pty/sharp 等）编译可能 5~20 分钟，属正常。
-- **依赖 nodejs_v24 的 arm 支持**：需确认飞牛应用商店的 `nodejs_v24` 是否有 arm64 版本（在线安装依赖它）。
+- **ARM64 Node.js 运行时**：离线包内置官方 `linux-arm64` Node.js 26.15.0 + corepack，不再依赖 fnOS `nodejs_v24` 的 Node 小版本。
 - **install_callback 兼容**：x86 离线版（有 node_modules）走离线路径，不受在线兜底影响。
 - **低内存设备**：在线安装设置 `NODE_OPTIONS=--max-old-space-size=512`、`npm_config_jobs=1` 防 OOM。
 - **安全**：settings 前端 patch 解除上游 loopback-only 限制，建议配合 FN Connect 鉴权 / 网络访问控制。
@@ -188,8 +189,8 @@ manylinux_2_28 容器内 glibc = **2.28**, 在此编译 → 产物 GLIBC 要求 
 ```
 [GitHub Actions: ubuntu-24.04-arm (免费, 原生 aarch64)]
   ├─ manylinux_2_28_aarch64 容器内
-  │    ├─ 装 Node 24 官方 aarch64 二进制 (需 glibc≥2.28, 正好匹配)
-  │    └─ npm install @deepseek-ai/dsh@^0.1.0-rc.7
+  │    ├─ 装 Node 26 官方 aarch64 二进制 (需 glibc≥2.28, 正好匹配)
+  │    └─ npm install @deepseek-ai/dsh@0.3.0-rc.1 + corepack@0.36.0
   │        → node-pty 用容器内 gcc (glibc 2.28) 编译
   │        → sharp 等用预编译 ARM 二进制
   ├─ readelf 校验所有 .node 的 GLIBC 要求 ≤ 2.28
@@ -198,7 +199,8 @@ manylinux_2_28 容器内 glibc = **2.28**, 在此编译 → 产物 GLIBC 要求 
         ▼ 下载
 [101 (x86 fnOS)]
   └─ package-arm-offline.sh:
-       ├─ 解压到 app/server/node_modules
+       ├─ 解压 node_modules 到 app/server
+       ├─ 准备 Node 26 runtime 并同步 corepack
        ├─ manifest: platform = arm
        ├─ fnpack build → dsh-<ver>-arm.fpk
        └─ 交付到 /vol1/1000/fnOS App/fpk/deepseek-harness/

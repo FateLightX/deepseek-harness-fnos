@@ -10,7 +10,7 @@
 #
 # 前置:
 #   - 本机已安装 fnpack (飞牛官方打包工具)
-#   - 本机能访问 GitHub (clone techysy/deepseek-harness-fnos)
+#   - 本机能访问 GitHub (clone FateLightX/deepseek-harness-fnos)
 #
 # 流程:
 #   1. clone/更新 deepseek-harness-fnos (fpk 源码)
@@ -27,7 +27,7 @@ NM_TAR="$(realpath "${NM_TAR}")"
 [ -f "${NM_TAR}" ] || { echo "错误: ${NM_TAR} 不存在" >&2; exit 1; }
 
 # ---- 配置 (可按需修改) ----
-REPO_URL="https://github.com/techysy/deepseek-harness-fnos.git"
+REPO_URL="https://github.com/FateLightX/deepseek-harness-fnos.git"
 BUILD_ROOT="${HOME}/build"
 SRC_DIR="${BUILD_ROOT}/deepseek-harness-fnos"
 # 交付目录 (fnOS 应用中心手动安装扫描此目录)
@@ -70,6 +70,13 @@ tar -xzf "${NM_TAR}" -C app/server/
 rm -f app/server/node_modules-*.tar.gz
 echo "==> node_modules 就位:"
 ls -d app/server/node_modules/@deepseek-ai/dsh 2>/dev/null
+
+echo "==> 准备内置 ARM64 Node.js 26.15.0 运行时..."
+SKIP_NODE_RUNTIME_EXEC=1 bash scripts/prepare-node-runtime.sh arm app/server/runtime
+SKIP_RUNTIME_EXEC=1 bash cmd/sync_corepack_runtime.sh app/server
+test -x app/server/runtime/bin/node
+test -f app/server/runtime/lib/node_modules/corepack/dist/corepack.js
+node cmd/patch_runtime_compat.js app/server
 
 # ---- 3. manifest: platform = arm ----
 echo "==> manifest platform → arm ..."

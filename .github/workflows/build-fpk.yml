@@ -42,6 +42,11 @@ jobs:
       - name: Checkout deepseek-harness-fnos
         uses: actions/checkout@v4
 
+      - name: Set up build Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '26.15.0'
+
       - name: Show runner environment
         run: |
           uname -m
@@ -54,6 +59,9 @@ jobs:
         run: |
           cd app/server
           npm pkg set "dependencies.@deepseek-ai/dsh=${{ inputs.dsh_version }}"
+
+      - name: 准备内置 Node.js 26.15.0 运行时
+        run: bash scripts/prepare-node-runtime.sh "${{ inputs.arch }}" app/server/runtime
 
       # ── manifest 必需字段校验 ─────────────────────────────────────────
       # install_dep_apps 曾在升级时被误删 (3937309, 8/22-9/11 之间的包新装机
@@ -91,8 +99,13 @@ jobs:
       # ── 校验 node_modules 里 dsh 二进制存在 ────────────────────────────
       - name: 校验 @deepseek-ai/dsh 就位
         run: |
+          bash cmd/sync_corepack_runtime.sh app/server
           cd app/server
           ls -la node_modules/@deepseek-ai/dsh/lib/bin.js 2>&1 || echo "WARN: bin.js not found"
+          runtime/bin/node --version | grep -Fx 'v26.15.0'
+          runtime/bin/npm --version
+          runtime/bin/npx --version
+          runtime/bin/corepack --version
 
       # ── 清理构建中间产物 (否则会被 fnpack 打进 fpk, ARM 包多 48MB) ──────
       # build-arm-node-modules.sh 产出 node_modules-arm64.tar.gz 归档, node_modules
@@ -101,6 +114,17 @@ jobs:
         run: rm -fv app/server/node_modules-*.tar.gz
 
       # ── 应用本地补丁 (与 scripts/build-x86-offline.sh 保持一致) ────────
+      # 0) 0.3 Authentication Provider / 附件 / wildcard bind 兼容补丁
+      - name: 应用运行时兼容补丁
+        run: |
+          node cmd/patch_runtime_compat.js app/server
+          grep -q 'dsh-fnos: trust fence is the authentication boundary' \
+            app/server/node_modules/@deepseek-ai/dsh-host-authentication-token/lib/index.js
+          grep -q 'dsh-fnos: do not sync ancestor outside dsh home' \
+            app/server/node_modules/@deepseek-ai/dsh-attachment-local/lib/index.js
+          grep -q 'dsh-fnos: allow 0.0.0.0 bind' \
+            app/server/node_modules/@deepseek-ai/dsh-host-webserver/lib/index.js
+
       # 1) crypto.randomUUID polyfill: LAN IP 访问为非安全上下文, 缺 randomUUID 会导致前端异常
       # 2) settings memory→host: 非 loopback (FN Connect 域名/LAN IP) 访问时设置页读不到服务端配置
       - name: 注入 crypto.randomUUID polyfill

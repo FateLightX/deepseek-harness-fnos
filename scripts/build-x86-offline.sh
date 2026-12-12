@@ -21,7 +21,7 @@
 set -euo pipefail
 
 # ---- 配置 (可按需修改) ----
-REPO_URL="https://github.com/techysy/deepseek-harness-fnos.git"
+REPO_URL="https://github.com/FateLightX/deepseek-harness-fnos.git"
 BUILD_ROOT="${HOME}/build"
 SRC_DIR="${BUILD_ROOT}/deepseek-harness-fnos"
 # 交付目录 (fnOS 应用中心手动安装扫描此目录)
@@ -29,14 +29,6 @@ DELIVERY_NEW="/vol1/1000/fnOS App/fpk/dsh"
 DELIVERY_OLD="/vol1/1000/fnOS App/old_fpk/dsh"
 [ -d "/vol1" ] || DELIVERY_NEW="/vol4/1000/fnOS App/fpk/dsh"
 [ -d "/vol1" ] || DELIVERY_OLD="/vol4/1000/fnOS App/old_fpk/dsh"
-# nodejs_v24 自托管
-NODE_DIR=""
-for cand in /var/apps/nodejs_v24/target/bin "${APP_VOL:-}/@appcenter/nodejs_v24/bin"; do
-  [ -x "${cand}/node" ] && NODE_DIR="${cand}" && break
-done
-[ -n "${NODE_DIR}" ] || { echo "错误: nodejs_v24 未找到" >&2; exit 1; }
-export PATH="${NODE_DIR}:${PATH}"
-
 # npm 堆内存 (dsh 依赖树大, 默认 1024 会 OOM)
 export NODE_OPTIONS="${NODE_OPTIONS:---max-old-space-size=4096}"
 
@@ -73,20 +65,27 @@ cd "${SRC_DIR}"
 VERSION="$(grep -E '^version[[:space:]]*=' manifest | head -1 | sed 's/.*=//;s/[[:space:]]//g')"
 echo "==> 版本: ${VERSION}"
 
+# ---- 1.5 准备内置 Node.js 运行时 (统一使用 Node 26) ----
+bash scripts/prepare-node-runtime.sh x86 app/server/runtime
+export PATH="${SRC_DIR}/app/server/runtime/bin:${PATH}"
+echo "==> 构建 Node: $(node --version), npm $(npm --version)"
+
 # ---- 2. npm install 生成 node_modules ----
 echo "==> npm install (生成自包含 x86 node_modules)..."
 cd app/server
 rm -rf node_modules
 # 删除仓库 lock (锁 npmjs 供 CI 用), NAS 用本地默认源 (npmmirror) 解析更快更稳
 rm -f package-lock.json
-npm install --no-audit --no-fund --ignore-engines
+npm install --no-audit --no-fund
+bash "${SRC_DIR}/cmd/sync_corepack_runtime.sh" "${SRC_DIR}/app/server"
 [ -f "node_modules/@deepseek-ai/dsh/lib/bin.js" ] || {
   echo "错误: npm install 后缺少 @deepseek-ai/dsh/lib/bin.js" >&2; exit 1; }
 echo "==> node_modules 就位:"
 du -sh node_modules
 
-# ---- 3. 打补丁 (crypto polyfill + settings memory->host) ----
+# ---- 3. 打补丁 (runtime compat + crypto polyfill + settings memory->host) ----
 echo "==> 应用本地补丁..."
+node "${SRC_DIR}/cmd/patch_runtime_compat.js" "${SRC_DIR}/app/server"
 INDEX="node_modules/@deepseek-ai/dsh-web-frontend/dist/index.html"
 [ -f "${INDEX}" ] && python3 "${SRC_DIR}/scripts/inject_crypto_polyfill.py" "${INDEX}"
 python3 "${SRC_DIR}/cmd/patch_settings_memory.py" "node_modules/@deepseek-ai" || true

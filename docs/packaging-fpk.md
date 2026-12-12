@@ -87,11 +87,12 @@ gh workflow run build-fpk.yml -f arch=x86 -f dsh_version=0.1.2-rc.1
 
 下载：`gh run download <run-id> -n dsh-fpk-x86-<sha>` 或 Actions 页面。
 
-### 运行时补丁（不进 fpk，安装后由 cmd/main 处理）
+### 运行时补丁（随 fpk 携带，安装 / 升级 / 启动时幂等执行）
 
-`cmd/main` 启动时幂等完成：写 `cordis.patch.yml` 覆盖 webserver 绑 0.0.0.0、拼装
-`--trusted-host`（LAN IP + fnos.net + trusted_hosts.conf）、privileged-fence 检查/补丁、
-corepack/bun/npm prefix 数据区指向。**改 host/信任逻辑只动 cmd/main，无需重新打包。**
+`cmd/patch_runtime_compat.js` 处理 0.3 的 Authentication Provider 放行、附件持久化边界与
+webserver wildcard 校验；`cmd/main` 启动时还负责 `cordis.patch.yml`、`--trusted-host`
+（LAN IP + fnos.net + trusted_hosts.conf）、Node.js runtime / corepack / bun / npm prefix。
+**改 host/信任逻辑只动 cmd/main，无需重新打包；改 node_modules 补丁则必须重新打包。**
 
 ---
 
@@ -99,14 +100,14 @@ corepack/bun/npm prefix 数据区指向。**改 host/信任逻辑只动 cmd/main
 
 | 脚本 | 平台 | 说明 |
 |------|------|------|
-| `scripts/build-x86-offline.sh` | x86 NAS（如打包机 101） | clone 本仓库 → npm install → 补丁 → fnpack → 交付到应用中心扫描目录 |
+| `scripts/build-x86-offline.sh` | x86 NAS（如打包机 101） | clone 本仓库 → 准备 Node.js runtime → npm install → 补丁 → fnpack → 交付到应用中心扫描目录 |
 | `scripts/package-arm-offline.sh` + `scripts/build-arm-node-modules.sh` | ARM NAS / x86 交叉 | ARM node_modules 构建与打包（详见 [arm-build.md](arm-build.md)） |
 
 ```bash
 bash scripts/build-x86-offline.sh              # url + iframe 两个 fpk
 ```
 
-依赖：nodejs_v24（fnOS 依赖应用）、fnpack、python3。npm 堆内存已内置 `--max-old-space-size=4096`（依赖树大，默认 1024 会 OOM）。
+依赖：curl、xz、fnpack、python3。`scripts/prepare-node-runtime.sh` 自动下载官方 Node.js v26.15.0 并校验 SHA-256；Node 26 不附带 corepack，`cmd/sync_corepack_runtime.sh` 会从 npm 依赖同步。npm 堆内存已内置 `--max-old-space-size=4096`（依赖树大，默认 1024 会 OOM）。
 
 > ⚠️ **fnpack 版本坑（2026-09-11 踩过）**：NAS 本地的 fnpack 1.2.4 拒绝预发布版本号（`Invalid version "0.1.5-rc.1". Expected format: x.y.z[-r]`），而 CI 用的 1.2.1 接受。rc/alpha 版本 NAS 打包时用 1.2.1：
 > ```bash
@@ -114,9 +115,9 @@ bash scripts/build-x86-offline.sh              # url + iframe 两个 fpk
 > mkdir -p /tmp/fnpack121 && cp /tmp/fnpack-1.2.1 /tmp/fnpack121/fnpack && chmod +x /tmp/fnpack121/fnpack
 > PATH="/tmp/fnpack121:$PATH" bash scripts/build-x86-offline.sh
 > ```
-> （放 PATH 前部即可，不必覆盖系统 fnpack。另：NAS 构建目录记得删掉 app/server/package-lock.json——仓库 lock 锁 npmjs，NAS 直连慢。）
+> （放 PATH 前部即可，不必覆盖系统 fnpack。离线脚本会删除临时构建目录中的 `package-lock.json` 以使用 NAS 本地 npm 源。）
 
-> ⚠️ **manifest 改动防误删（2026-09-11 踩过）**：`install_dep_apps = nodejs_v24:bunjs` 是**必需声明**（新装机自动装/启用 node24+bun，dsh 运行与补丁 node 兜底都靠它），3937309 升级时曾被误删（8/22–9/11 之间的包都没有），4a7ce62 恢复。改 manifest 时逐行核对这段。
+> ⚠️ **manifest 改动防误删（2026-09-11 踩过）**：`install_dep_apps = nodejs_v24:bunjs` 仍是必需声明。dsh 本身使用包内 Node.js 26.15.0，`nodejs_v24` 保留为 fnOS 生态兼容回退，`bunjs` 提供 `bun`。
 
 > 历史：0.1.1-rc.2 曾误用 pnpm workspace 源码构建，node_modules 全 symlink 导致
 > fnpack `copy_file_range` 报错、安装后依赖链断裂（fpk 394M）。**统一回归 npm install
@@ -129,18 +130,20 @@ bash scripts/build-x86-offline.sh              # url + iframe 两个 fpk
 > 同步上游后**必须**逐项核对（详见 [upstream-sync-checklist.md](upstream-sync-checklist.md)），
 > npm install 会覆盖 node_modules 冲掉全部补丁。
 
-| # | 补丁 | 脚本 | 0.1.2-rc.1 适用性 |
+| # | 补丁 | 脚本 | 0.3.0-rc.1 适用性 |
 |---|------|------|------------------|
-| 1 | crypto.randomUUID polyfill → `dsh-web-frontend/dist/index.html` | `scripts/inject_crypto_polyfill.py` | ⚠️ **已过时**（前端零引用 randomUUID），保留无害 |
-| 2 | settings memory→host → `dsh-client-ui-settings/lib/client.js` | `cmd/patch_settings_memory.py` | ✅ **仍必需**；0.1.2 起模式改为 `ctx.remote.$host.isLoopback`，脚本已用正则兼容新旧版，主包未命中 exit 1 |
-| 3 | privileged-fence 放宽 → `dsh-client-connection/lib/index.js` | `cmd/main` 内联 PATCHPY / `scripts/patch_privileged_fence.py` | ⚠️ **上游已原生修复**（requestRejection 统一 trustedHosts），patch 自动跳过 |
+| 1 | Authentication Provider 放行 → `dsh-host-authentication-token/lib/index.js` | `cmd/patch_runtime_compat.js` | ✅ **必需**；0.3 已移除旧 `isAuthenticated` 锚点 |
+| 2 | 附件持久化边界 → `dsh-attachment-local/lib/index.js` | `cmd/patch_runtime_compat.js` | ✅ **必需**（issue #9） |
+| 3 | webserver `0.0.0.0` 放行 → `dsh-host-webserver/lib/index.js` | `cmd/patch_runtime_compat.js` | ✅ **必需**；用于 fnOS 局域网直连 |
+| 4 | crypto.randomUUID polyfill → `dsh-web-frontend/dist/index.html` | `scripts/inject_crypto_polyfill.py` | ⚠️ 保留无害 |
+| 5 | settings memory→host → `dsh-client-ui-settings/lib/client.js` | `cmd/patch_settings_memory.py` | ✅ 上游原生架构标记，脚本硬校验 |
 
 ### Actions 与离线脚本的补丁对齐
 
-两条路径的构建期补丁必须一致（当前：polyfill + settings memory→host）：
+两条路径的构建步骤必须一致（当前：Node 26 runtime / corepack + runtime compat + polyfill + settings）：
 
-- **build-x86-offline.sh**：`inject_crypto_polyfill.py` + `patch_settings_memory.py`
-- **build-fpk.yml**：`注入 crypto.randomUUID polyfill` + `应用 settings memory→host 补丁` 两个 step（settings 步骤含硬校验，脚本 exit 1 会红灯）
+- **build-x86-offline.sh**：Node 26 runtime + corepack sync + `patch_runtime_compat.js` + `inject_crypto_polyfill.py` + `patch_settings_memory.py`
+- **build-fpk.yml**：runtime 准备 / corepack sync / runtime compat / crypto polyfill / settings；runtime、corepack 与 settings 均含硬校验，锚点变化会直接红灯
 
 若新增补丁，**两处同步加**，并在 upstream-sync-checklist.md 登记。
 

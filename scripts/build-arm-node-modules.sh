@@ -21,9 +21,9 @@
 # =============================================================================
 set -euo pipefail
 
-# 目标 Node 大版本 (dsh 依赖 Node 24)
-NODE_MAJOR="${NODE_MAJOR:-24}"
-NODE_FULL="${NODE_FULL:-v24.19.0}"          # 精确版本, 见 nodejs.org/dist/
+# 目标 Node 大版本 (本包统一使用 Node 26)
+NODE_MAJOR="${NODE_MAJOR:-26}"
+NODE_FULL="${NODE_FULL:-v26.15.0}"          # dsh 0.3 支持的 Node 26 运行时
 MANYLINUX_IMAGE="quay.io/pypa/manylinux_2_28_aarch64"
 # 最小目标 glibc (manylinux_2_28 = glibc 2.28)
 GLIBC_MIN="${GLIBC_MIN:-2.28}"
@@ -78,7 +78,7 @@ docker run --rm \
 
     # npm install (native 模块在此 glibc 2.28 环境下编译)
     # npm cache 放容器内 /tmp, 避免落到宿主管控目录 (root 归属, 宿主无法清理)
-    npm install --registry=https://registry.npmjs.org/ --no-audit --no-fund --ignore-engines
+    npm install --registry=https://registry.npmjs.org/ --no-audit --no-fund
 
     # 将产物改为宿主可读可删 (node_modules 由 root 创建, 确保宿主能接管)
     chown -R "$(stat -c %u:%g /work/server)" node_modules 2>/dev/null || true

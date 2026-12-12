@@ -92,11 +92,19 @@ PROXY_SRC="${CMD_DIR}/proxy.py"
 # dsh 可执行 + npm 路径
 DSH_BIN="$(command -v dsh 2>/dev/null || true)"
 NPM=/usr/bin/npm
+# 上游 0.3 要求 Node.js ^24.22.3 或 >=26.13.1；本包统一使用内置 Node.js 26.15.0。
+BUNDLED_NODE=""
+for cand in "${APP_DIR}/target/server/runtime/bin/node" "${APP_DIR}/server/runtime/bin/node"; do
+    [ -x "$cand" ] && BUNDLED_NODE="$cand" && break
+done
+[ -n "${BUNDLED_NODE}" ] && NPM="$(dirname "${BUNDLED_NODE}")/npm"
 # fnOS 依赖应用标准接入: /var/apps/<dep>/target 软链保证存在 (无论卷); fallback 到应用卷
-[ -x /var/apps/nodejs_v24/target/bin/npm ] && NPM=/var/apps/nodejs_v24/target/bin/npm
-[ -x "${APP_VOL}/@appcenter/nodejs_v24/bin/npm" ] && NPM="${APP_VOL}/@appcenter/nodejs_v24/bin/npm"
+if [ -z "${BUNDLED_NODE}" ]; then
+    [ -x /var/apps/nodejs_v24/target/bin/npm ] && NPM=/var/apps/nodejs_v24/target/bin/npm
+    [ -x "${APP_VOL}/@appcenter/nodejs_v24/bin/npm" ] && NPM="${APP_VOL}/@appcenter/nodejs_v24/bin/npm"
+fi
 NODE_BIN=""
-for cand in /var/apps/nodejs_v24/target/bin/node "${APP_VOL}/@appcenter/nodejs_v24/bin/node" /usr/bin/node; do
+for cand in "${BUNDLED_NODE}" /var/apps/nodejs_v24/target/bin/node "${APP_VOL}/@appcenter/nodejs_v24/bin/node" /usr/bin/node; do
     [ -x "$cand" ] && NODE_BIN="$cand" && break
 done
 # 离线 dsh 包 (随 fpk 打包在 app/server, 安装后解压在 ${TRIM_APPDEST}/server)
@@ -175,6 +183,12 @@ migrate_dsh_home() {
 # 寻找 dsh 可执行; 无 bin 链接时用 node 直接运行 dsh 的 bin.js (优先离线包)
 find_dsh_bin() {
     local cand
+    # 始终优先运行 fpk 内置的精确版本，避免 PATH 上旧版全局 dsh 抢先。
+    if [ -x "${NODE_BIN}" ] && [ -n "${DSH_JS}" ] && [ -f "${DSH_JS}" ]; then
+        DSH_BIN="${NODE_BIN}"
+        DSH_ARGS="${DSH_JS}"
+        return 0
+    fi
     for cand in "${DSH_BIN}" /var/apps/nodejs_v24/target/bin/dsh "${APP_VOL}/@appcenter/nodejs_v24/bin/dsh" /usr/local/bin/dsh /usr/bin/dsh; do
         if [ -x "${cand}" ]; then
             DSH_BIN="${cand}"
@@ -411,6 +425,25 @@ PATCHEOF
     # 兜底: 若未探测到, 至少信任回环
     [ -z "${TRUSTED_HOST_VALUES}" ] && TRUSTED_HOST_VALUES="127.0.0.1"
     TRUSTED_HOST_ARGS="--trusted-host ${TRUSTED_HOST_VALUES}"
+    COREPACK_SYNC="${CMD_DIR}/sync_corepack_runtime.sh"
+    if [ -f "${COREPACK_SYNC}" ]; then
+        if corepack_out="$(bash "${COREPACK_SYNC}" "${APP_DIR}" 2>&1)"; then
+            log "${corepack_out}"
+        else
+            log "WARN: corepack runtime sync failed: ${corepack_out:-no output}"
+        fi
+    fi
+    # 0.3 起上游把浏览器鉴权拆成 Connection Authentication Provider；统一脚本同时适配
+    # 新 Provider、旧版 isAuthenticated、附件持久化和 webserver wildcard 校验。
+    COMPAT_SCRIPT="${CMD_DIR}/patch_runtime_compat.js"
+    if [ -f "${COMPAT_SCRIPT}" ] && [ -x "${NODE_BIN}" ]; then
+        compat_out="$("${NODE_BIN}" "${COMPAT_SCRIPT}" "${APP_DIR}" 2>&1)" || {
+            log "runtime-compat patch FAILED: ${compat_out:-no output}"
+            return 1
+        }
+        log "runtime-compat patch: $(printf '%s' "${compat_out}" | tr '\n' ';')"
+    else
+        log "runtime-compat patch: script or node missing, fall back to inline legacy patches"
     # 放宽 dsh 特权 API (/api/settings.* 等) 的回环钉扎:
     # 上游对 PRIVILEGED_METHODS 硬编码只信回环, 局域网直连 API 全 403.
     # 幂等 patch dsh-client-connection, 让特权 API 也用 --trusted-host 列表.
@@ -617,17 +650,18 @@ else if (s.includes(old)) {
         fi
         log "${ws_patch_out}"
     fi
+    fi
 
     # 启动 dsh web: 不带 --host (让 patch 的 0.0.0.0 生效), 显式传 --port + trusted-host
     # DSH_ARGS 非空时 = 用 node <bin.js> 运行 (无 bin 链接的兜底)
-    # dsh 自托管 node: 把 nodejs_v24 bin 目录加入 PATH, 供 dsh 进程及 agent 调用 node/npm
+    # dsh 自托管 node: 内置 runtime 优先；npm/npx/corepack 也由内置运行时提供。
     if [ -n "${NODE_BIN}" ]; then
         NODE_BIN_DIR="$(dirname "${NODE_BIN}" 2>/dev/null)"
         case ":${PATH}:" in
             *":${NODE_BIN_DIR}:"*) : ;;
             *) export PATH="${NODE_BIN_DIR}:${PATH}" ;;
         esac
-        # corepack shims (pnpm/yarn) 加入 PATH: nodejs_v24 的 corepack 提供 pnpm 命令,
+        # corepack shims (pnpm/yarn) 加入 PATH: Node 26 不再自带 corepack，由 fpk 内依赖提供,
         # 供 dsh agent 环境直接调用. shims 位于 <prefix>/lib/node_modules/corepack/shims
         for cand in \
             "$(dirname "${NODE_BIN_DIR}")/lib/node_modules/corepack/shims" \
@@ -661,7 +695,7 @@ else if (s.includes(old)) {
                 break
             fi
         done
-        log "dsh self-hosting node via: ${NODE_BIN}"
+        log "dsh self-hosting node via: ${NODE_BIN} ($("${NODE_BIN}" --version 2>/dev/null || echo unknown))"
     fi
     # issue #3 备注 (2026-10-01 真机核查, 0.2.0-rc.2): 曾在此尝试放宽
     # dsh-host-webserver 的「插件 prefix 路由」信任门, 但该文件的 trust 判定
@@ -669,7 +703,7 @@ else if (s.includes(old)) {
     # requestRejection → 403, 空响应体 400 来自 webserver 对 handler 异常的
     # 兜底 catch). 无可放宽的门, 补丁已移除; #3 需拿到可复现的插件路由现场
     # (哪个插件、哪个 URL、回环 vs 非回环的状态码) 再定位.
-    HOME="${HOME_DIR}" DSH_HOME="${HOME_DIR}" nohup "${DSH_BIN}" ${DSH_ARGS:-} web --port "${DSH_PORT}" ${TRUSTED_HOST_ARGS} \
+    HOME="${HOME_DIR}" DSH_HOME="${HOME_DIR}" nohup "${DSH_BIN}" ${DSH_ARGS:-} web --port "${DSH_PORT}" --no-open ${TRUSTED_HOST_ARGS} \
         >> "${DSH_LOG}" 2>&1 &
     echo $! > "${DSH_PID}"
     log "dsh web started (pid $(cat "${DSH_PID}")) :0.0.0.0:${DSH_PORT} (patch: host 0.0.0.0) trusted-host:${TRUSTED_HOST_VALUES}"

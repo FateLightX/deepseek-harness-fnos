@@ -3,8 +3,8 @@
 > **DeepSeek 官方 agent 框架（DeepSeek Harness）的浏览器 UI，现已打包成 fnOS 应用，离线安装免联网。**
 
 [![上游版本](https://img.shields.io/badge/upstream-v0.2.2--rc.3-1E88E5?logo=deepseek&logoColor=white&label=DeepSeek%20Harness)](https://github.com/deepseek-ai/deepseek-harness)
-[![fnOS 版本](https://img.shields.io/github/v/release/techysy/deepseek-harness-fnos?label=fnOS&color=0A5D9C)](https://github.com/techysy/deepseek-harness-fnos/releases)
-[![离线打包](https://img.shields.io/badge/offline-免联网-2E7D32)](https://github.com/techysy/deepseek-harness-fnos)
+[![fnOS 版本](https://img.shields.io/github/v/release/FateLightX/deepseek-harness-fnos?label=fnOS&color=0A5D9C)](https://github.com/FateLightX/deepseek-harness-fnos/releases)
+[![离线打包](https://img.shields.io/badge/offline-免联网-2E7D32)](https://github.com/FateLightX/deepseek-harness-fnos)
 
 ---
 
@@ -32,7 +32,7 @@
 
 ## 🚀 安装步骤
 
-1. 到 [GitHub Release](https://github.com/techysy/deepseek-harness-fnos/releases) 下载 `dsh-<version>.fpk`
+1. 到 [GitHub Release](https://github.com/FateLightX/deepseek-harness-fnos/releases) 下载 `dsh-<version>.fpk`
 2. 打开 **fnOS 应用中心**，手动安装该 `.fpk` 文件
 3. 安装向导里填 **DeepSeek API Key**（`sk-` 开头；也可留空，之后在应用里配置）
 4. 装好后，桌面点击 **DeepSeek Harness** 图标进入浏览器 UI

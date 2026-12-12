@@ -10,7 +10,7 @@ on:
 
       dsh_version:
 
-        description: '要安装的 @deepseek-ai/dsh 版本 (例如 ^0.1.0-rc.6; 留空用 package.json 声明)'
+        description: '要安装的 @deepseek-ai/dsh 版本 (例如 0.3.0-rc.1; 留空用 package.json 声明)'
 
         required: false
 
@@ -39,6 +39,14 @@ jobs:
       - name: Checkout deepseek-harness-fnos
 
         uses: actions/checkout@v4
+
+      - name: Set up build Node.js
+
+        uses: actions/setup-node@v4
+
+        with:
+
+          node-version: '26.15.0'
 
 
 

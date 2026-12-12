@@ -1,4 +1,5 @@
 __pycache__/
 *.pyc
 app/server/node_modules/
+app/server/runtime/
 .v2c/

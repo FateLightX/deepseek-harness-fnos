@@ -37,9 +37,10 @@ echo "[$(date '+%F %T')] upgrade_callback start" >> "${LOG}"
 # 检查离线 dsh 包; 若无则在线安装 (针对当前架构编译原生模块)
 if [ ! -f "${DSH_OFFLINE}" ]; then
     echo "[$(date '+%F %T')] offline dsh package not found; online npm install..." >> "${LOG}"
-    # 定位 nodejs_v24 (优先 fnOS 标准软链 /var/apps/<dep>/target, fallback 应用卷) 并加入 PATH
+    # 优先使用 fpk 内置 Node.js 26.15.0；旧包/在线修复时才回退 fnOS nodejs_v24。
     NODE_DIR=""
-    for cand in /var/apps/nodejs_v24/target/bin "${APP_VOL}/@appcenter/nodejs_v24/bin"; do
+    for cand in "${APP_DIR}/target/server/runtime/bin" "${APP_DIR}/server/runtime/bin" \
+                /var/apps/nodejs_v24/target/bin "${APP_VOL}/@appcenter/nodejs_v24/bin"; do
         [ -x "$cand/node" ] && NODE_DIR="$cand" && break
     done
     if [ -n "${NODE_DIR}" ]; then
@@ -50,13 +51,35 @@ if [ ! -f "${DSH_OFFLINE}" ]; then
         # npm 缓存目录: 部分用户 HOME 不存在 (如 /home/admin), 改到数据区
         mkdir -p "${DATA_DIR}/.npm" 2>/dev/null
         export HOME="${DATA_DIR}"
-        ( cd "${APP_DIR}/server" && npm install @deepseek-ai/dsh@^0.1.0-rc.6 >> "${LOG}" 2>&1 )
+        ( cd "${APP_DIR}/server" && npm install @deepseek-ai/dsh@0.3.0-rc.1 >> "${LOG}" 2>&1 )
         echo "[$(date '+%F %T')] online npm install exit=$? (node dir: ${NODE_DIR}, jobs=1, heap=512M)" >> "${LOG}"
     else
         echo "[$(date '+%F %T')] ERROR: nodejs_v24 not found; cannot install dsh online" >> "${LOG}"
     fi
 else
     echo "[$(date '+%F %T')] offline dsh package OK: ${DSH_OFFLINE}" >> "${LOG}"
+fi
+
+# ── 运行时兼容补丁 (与 install_callback 一致, 幂等) ──
+COMPAT_SCRIPT="$(dirname "$0")/patch_runtime_compat.js"
+COMPAT_NODE=""
+for cand in "${APP_DIR}/target/server/runtime/bin/node" "${APP_DIR}/server/runtime/bin/node" \
+            /var/apps/nodejs_v24/target/bin/node "${APP_VOL}/@appcenter/nodejs_v24/bin/node"; do
+    [ -x "$cand" ] && COMPAT_NODE="$cand" && break
+done
+if [ -f "${COMPAT_SCRIPT}" ] && [ -n "${COMPAT_NODE}" ]; then
+    echo "[$(date '+%F %T')] applying runtime compatibility patches..." >> "${LOG}"
+    "${COMPAT_NODE}" "${COMPAT_SCRIPT}" "${APP_DIR}" >> "${LOG}" 2>&1
+    echo "[$(date '+%F %T')] runtime compatibility patches applied (exit=$?)" >> "${LOG}"
+else
+    echo "[$(date '+%F %T')] WARN: runtime compatibility patch skipped (script/node missing)" >> "${LOG}"
+fi
+
+SYNC_COREPACK="$(dirname "$0")/sync_corepack_runtime.sh"
+if [ -f "${SYNC_COREPACK}" ] && [ -n "${COMPAT_NODE}" ]; then
+    bash "${SYNC_COREPACK}" "${APP_DIR}" >> "${LOG}" 2>&1 \
+        && echo "[$(date '+%F %T')] corepack runtime synced" >> "${LOG}" \
+        || echo "[$(date '+%F %T')] WARN: corepack runtime sync failed" >> "${LOG}"
 fi
 
 # Web 终端适配: 服务账号登录 shell 修正 (与 install_callback 一致, 幂等)

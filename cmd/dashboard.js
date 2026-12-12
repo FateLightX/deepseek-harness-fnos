@@ -108,7 +108,12 @@ function updateDirName(dir) { return dir === UPDATE_DIR ? UPDATE_DIR : dir; }
 const PROFILE = () => path.join(DSH_HOME, "profiles", "web");
 const PKG_JSON = () => path.join(PROFILE(), "package.json");
 const ARCH = process.arch === "arm64" ? "arm" : "x86";
-const NODE_BIN = process.env.NODE_BIN || path.join("/var/apps/nodejs_v24/target/bin", "node");
+const PLATFORM = process.env.DSH_PLATFORM || process.platform;
+const NODE_BIN = process.env.NODE_BIN || [
+  path.join(APP_DIR, "target", "server", "runtime", "bin", "node"),
+  path.join(APP_DIR, "server", "runtime", "bin", "node"),
+  path.join("/var/apps/nodejs_v24/target/bin", "node"),
+].find(p => fs.existsSync(p)) || "node";
 // corepack shims (pnpm) 注入 PATH — 与 cmd/main start() 同源逻辑. 面板经
 // restart-dashboard / hot-apply 拉起时不经过 start 的注入段, 裸 PATH 里没有
 // pnpm → 插件安装/删除 spawn ENOENT (2026-11-19 真机实测). 谁拉起都能自愈.
@@ -135,9 +140,10 @@ const NODE_BIN = process.env.NODE_BIN || path.join("/var/apps/nodejs_v24/target/
 // pnpm 调用方式: profile 由哪个大版本创建, 就必须用哪个大版本装/删 ——
 // node_modules/.modules.yaml 的 packageManager 记录 (如 pnpm@11.24.0) 对应 store v11,
 // corepack 默认拉的新版 (12.x → store v10/v3) 会报 store 不匹配直接失败 (2026-11-19 实测).
-// 有记录版本时经 corepack 钉版本调用, 否则回退裸 pnpm (PATH 里已注入 shim).
+// 有记录版本时经 corepack 钉版本调用; 新 profile 回退到 dsh 0.3 使用的 pnpm 11.28.5.
+const DEFAULT_PNPM = "pnpm@11.28.5";
 function pnpmInvoke(subArgs) {
-  let ver = "";
+  let ver = DEFAULT_PNPM;
   try {
     const m = fs.readFileSync(path.join(PROFILE(), "node_modules", ".modules.yaml"), "utf8").match(/pnpm@[\d.]+/);
     if (m) ver = m[0];
@@ -145,7 +151,7 @@ function pnpmInvoke(subArgs) {
   const corepack = path.join(path.dirname(NODE_BIN), "corepack");
   // 显式用 NODE_BIN 跑 corepack 脚本: 其 shebang 是 #!/usr/bin/env node, 面板经
   // restart-dashboard 拉起时 PATH 可能没有 node 目录, 直接执行会 ENOENT
-  if (ver && fs.existsSync(corepack)) return { cmd: NODE_BIN, args: [corepack, ver, ...subArgs] };
+  if (fs.existsSync(corepack)) return { cmd: NODE_BIN, args: [corepack, ver, ...subArgs] };
   return { cmd: "pnpm", args: subArgs };
 }
 // pnpm 调用环境: HOME 必须与 dsh 主进程一致 (=DSH_HOME, cmd/main 的 HOME_DIR) ——
@@ -268,7 +274,7 @@ function humanSize(n) {
 }
 
 // ---- 出站代理 (issue #4): 与 dsh 主进程共用 proxy.conf (PROXY=http://IP:PORT),
-// 面板对 GitHub/Gitee 的 API 探测与 fpk 下载经 HTTP 代理 CONNECT 隧道转发.
+// 面板对 GitHub 的 API 探测与 fpk 下载经 HTTP 代理 CONNECT 隧道转发.
 // 仅代理公网地址; 回环/局域网直连, 不影响健康检查与 NAS 内部通信.
 function readProxyConf() {
   try {
@@ -409,23 +415,12 @@ async function apiVersion() {
     }
   }
 
-  // 本项目 Release 探测: GitHub 优先 (列表降序, per_page=1 即最新), Gitee 兜底
-  // (Gitee 列表为升序, 须取全量后按 created_at 取最新; /releases/latest 对纯
-  //  prerelease 仓库在 GitHub 恒 404, Gitee 语义亦不稳, 统一走列表端点)
+  // 本项目 Release 探测: 列表降序, per_page=1 即最新。/releases/latest 对纯
+  // prerelease 仓库恒 404，因此统一走列表端点。
   let tag = null;
-  const h = await httpGet("https://api.github.com/repos/techysy/deepseek-harness-fnos/releases?per_page=1", 6000);
+  const h = await httpGet("https://api.github.com/repos/FateLightX/deepseek-harness-fnos/releases?per_page=1", 6000);
   if (h.ok) { try { const l = JSON.parse(h.body); if (Array.isArray(l) && l[0] && l[0].tag_name) tag = l[0].tag_name; } catch {} }
-  if (!tag) {
-    const g = await httpGet("https://gitee.com/api/v5/repos/techysy/deepseek-harness-fnos/releases?per_page=100", 6000);
-    if (g.ok) {
-      try {
-        const l = JSON.parse(g.body);
-        if (Array.isArray(l) && l.length)
-          tag = l.reduce((a, b) => ((a.created_at || "") > (b.created_at || "") ? a : b)).tag_name;
-      } catch {}
-    }
-  }
-  if (tag) out.projectRelease = { tag, url: "https://github.com/techysy/deepseek-harness-fnos/releases/tag/" + tag };
+  if (tag) out.projectRelease = { tag, url: "https://github.com/FateLightX/deepseek-harness-fnos/releases/tag/" + tag };
   // 标准安装静默跳过 (fnOS 判已安装): 5 分钟内有效, 前端读一次即引导热安装
   if (applySkipDetected && Date.now() - applySkipDetected < 5 * 60 * 1000) {
     out.applySkipped = true;
@@ -466,6 +461,26 @@ function pluginModuleVersion(name) {
   }
   return null;
 }
+function pluginPlatforms(name) {
+  const cands = [
+    path.join(PROFILE(), "node_modules", name, "package.json"),
+    path.join(APP_DIR, "target/server/node_modules", name, "package.json"),
+    path.join(APP_DIR, "server/node_modules", name, "package.json"),
+  ];
+  for (const c of cands) {
+    try {
+      const platforms = JSON.parse(fs.readFileSync(c, "utf8"))?.dsh?.bundle?.platforms;
+      if (Array.isArray(platforms) && platforms.length) return platforms;
+    } catch {}
+  }
+  return [];
+}
+function pluginCompatible(name) {
+  const at = name.indexOf("@", 1);
+  const packageName = at > 0 ? name.slice(0, at) : name;
+  const platforms = pluginPlatforms(packageName);
+  return !platforms.length || platforms.includes(PLATFORM);
+}
 function apiPlugins() {
   const pkg = JSON.parse(fs.readFileSync(PKG_JSON(), "utf8"));
   const bundles = (pkg.dsh && pkg.dsh.profile && pkg.dsh.profile.bundles) || [];
@@ -480,7 +495,7 @@ function apiPlugins() {
     if (isBaseBundle(b) || map.has(b)) continue;
     map.set(b, { name: b, version: pluginModuleVersion(b), source: "bundle" });
   }
-  const plugins = [...map.values()].map(p => {
+  const plugins = [...map.values()].filter(p => pluginCompatible(p.name)).map(p => {
     const official = p.name.startsWith("@deepseek-ai/");
     const modVer = pluginModuleVersion(p.name) || p.version;
     return {
@@ -814,25 +829,16 @@ function downloadToFile(url, dest) {
   return downloadWithNode(url, dest);
 }
 async function fetchLatestRelease() {
-  // GitHub 优先: 0.1.7-rc.1 起 fpk >100MB 超 Gitee 附件上限, Release 附件只在 GitHub;
-  // GitHub 列表降序 per_page=1 即最新。Gitee 兜底: 列表升序, 须取全量按 created_at
-  // 挑最新 (老版本仍有附件)。/releases/latest 对纯 prerelease 仓库在 GitHub 恒 404。
-  const gh = await httpGet("https://api.github.com/repos/techysy/deepseek-harness-fnos/releases?per_page=1", 8000);
+  // GitHub 列表降序 per_page=1 即最新；/releases/latest 对纯 prerelease 仓库恒 404。
+  const gh = await httpGet("https://api.github.com/repos/FateLightX/deepseek-harness-fnos/releases?per_page=1", 8000);
   if (gh.ok && gh.status === 200) {
     try { const l = JSON.parse(gh.body); if (Array.isArray(l) && l[0] && l[0].tag_name) return l[0]; } catch {}
-  }
-  const g = await httpGet("https://gitee.com/api/v5/repos/techysy/deepseek-harness-fnos/releases?per_page=100", 8000);
-  if (g.ok && g.status === 200) {
-    try {
-      const l = JSON.parse(g.body);
-      if (Array.isArray(l) && l.length) return l.reduce((a, b) => ((a.created_at || "") > (b.created_at || "") ? a : b));
-    } catch {}
   }
   return null;
 }
 function assetFor(release, arch, variant) {
   const list = (release.assets || []).map(a => ({ name: a.name, url: a.browser_download_url || a.path || "", size: a.size || 0 }));
-  // Gitee assets: browser_download_url; 无则拼 raw 下载 (attachments 需登录, 用 release 页面下载链接兜底)
+  // Release assets: browser_download_url.
   return list.find(a => a.name.includes(arch) && a.name.includes(variant) && a.name.endsWith(".fpk") && !a.name.includes("tar.gz"))
       || list.find(a => a.name.includes(arch) && a.name.endsWith(".fpk"));
 }
@@ -904,11 +910,11 @@ let updateBusy = false;
 async function updateDownload(force = false) {
   if (updateBusy || dlState.busy) return { ok: false, err: "已有下载在进行" };
   const rel = await fetchLatestRelease();
-  if (!rel) return { ok: false, err: "无法获取最新 Release (GitHub/Gitee 均不可达)" };
+  if (!rel) return { ok: false, err: "无法获取最新 Release (GitHub 不可达)" };
   const cur = manifestField("version");
   const tag = (rel.tag_name || "").replace(/^v/, "");
   const asset = assetFor(rel, ARCH, "iframe") || assetFor(rel, ARCH, "");
-  if (!asset || !asset.url) return { ok: false, err: "Release 未含 " + ARCH + " 架构 fpk 附件 (0.1.7 起 Gitee 超 100MB 上限停传, 需 GitHub 可达)" };
+  if (!asset || !asset.url) return { ok: false, err: "Release 未含 " + ARCH + " 架构 fpk 附件 (需 GitHub 可达)" };
   if (!force && tag === cur && !rel.prerelease) return { ok: false, err: "当前已是最新版本 " + cur, same: true };
   updateBusy = true; dlState.busy = true; dlState.err = null; dlState.file = asset.name; dlState.received = 0; dlState.total = 0; dlState.speed = 0;
   dlState.reqs = []; dlState.req = null; dlState.connecting = false; dlState.cancelling = false; dlState.lastDataAt = Date.now();
@@ -1046,7 +1052,7 @@ async function autoUpdateTick() {
     const rel = await fetchLatestRelease();
     const tag = rel && (rel.tag_name || "").replace(/^v/, "");
     const cur = manifestField("version");
-    if (!rel) result = "检查失败: GitHub/Gitee 均不可达";
+    if (!rel) result = "检查失败: GitHub 不可达";
     else if (verCmp(tag, cur) <= 0) result = "已是最新版本 " + cur + " (最新 Release " + tag + "), 无需更新";
     else {
       const dl = await updateDownload(false); // 非强制: 已是最新则 same 短路, 不白耗 200MB+ 流量
@@ -1089,7 +1095,7 @@ function writeProxyConf(value) {
 // pnpm 失败可读化 (issue #8 P1.2)
 function pnpmHint(errTail) {
   const t = (errTail || "").toLowerCase();
-  if (/spawn.*enoent|command not found|not recognized/.test(t)) return "pnpm 不可用: 请确认依赖应用 nodejs_v24 已安装, 并重启一次 dsh (corepack shim 随启动注入)";
+  if (/spawn.*enoent|command not found|not recognized/.test(t)) return "pnpm 不可用: 请确认 dsh 内置 runtime/corepack 完整, 并重启一次 dsh (corepack shim 随启动注入)";
   if (/unexpected.?store|different major version|store location/.test(t)) return "pnpm store 路径与旧 node_modules 不一致: 面板已按 .modules.yaml 记录自动对齐, 若刚升级请点「重启面板」后再装; 仍失败可在数据区执行一次 pnpm install 重建链接";
   if (/enotfound|etimedout|econnrefused|econnreset|socket hang up|network|certificate/.test(t)) return "网络不通或超时: 可在「总览 → 出站代理」配置代理后重试 (面板已自动回退 npmmirror 源)";
   if (/no match|404|not found/.test(t)) return "包或版本不存在: 检查名称/版本号; @deepseek-ai/* 插件会自动钉到已装 dsh 版本, 该版本的插件包可能尚未发布";
@@ -1254,7 +1260,7 @@ a{color:inherit;text-decoration:none}
     </div>
     <div class="head-right">
       <button class="icon-btn" id="langBtn" onclick="toggleLang()" title="Language">EN</button>
-      <a class="icon-btn" href="https://github.com/techysy/deepseek-harness-fnos" target="_blank" rel="noopener" title="GitHub"><span data-ic="home"></span></a>
+      <a class="icon-btn" href="https://github.com/FateLightX/deepseek-harness-fnos" target="_blank" rel="noopener" title="GitHub"><span data-ic="home"></span></a>
       <button class="icon-btn" id="themeBtn" onclick="toggleTheme()" title="Theme"></button>
     </div>
   </header>
@@ -1466,7 +1472,7 @@ kv(t("statDisk"),esc(disk.dataDir||"-")+" · "+t("statModel")+" "+esc(disk.speec
 const KEY="dsh-fpk-ver",stored=localStorage.getItem(KEY);
 if(stored&&stored!==d.fpkVersion){
   $("upgradeBanner").style.display="block";
-  $("upgradeBanner").innerHTML=t("upgradedTitle").replace("{old}",esc(stored)).replace("{new}",esc(d.fpkVersion))+' <a href="https://github.com/techysy/deepseek-harness-fnos/releases/tag/v'+esc(d.fpkVersion)+'" target="_blank" rel="noopener">'+t("viewNotes")+"</a>";
+  $("upgradeBanner").innerHTML=t("upgradedTitle").replace("{old}",esc(stored)).replace("{new}",esc(d.fpkVersion))+' <a href="https://github.com/FateLightX/deepseek-harness-fnos/releases/tag/v'+esc(d.fpkVersion)+'" target="_blank" rel="noopener">'+t("viewNotes")+"</a>";
 }
 localStorage.setItem(KEY,d.fpkVersion);
 }
@@ -2022,7 +2028,7 @@ const server = http.createServer(async (req, res) => {
       // 直链给 IDM/浏览器下载: 用户拿链接自行下载后, 经飞牛文件管理器/SMB 传入
       // 共享区 update 目录, 面板「安装更新」即可识别
       const rel = await fetchLatestRelease();
-      if (!rel) return send(200, JSON.stringify({ ok: false, err: "无法获取最新 Release (GitHub/Gitee 均不可达)" }));
+      if (!rel) return send(200, JSON.stringify({ ok: false, err: "无法获取最新 Release (GitHub 不可达)" }));
       const asset = assetFor(rel, ARCH, "iframe") || assetFor(rel, ARCH, "");
       if (!asset || !asset.url) return send(200, JSON.stringify({ ok: false, err: "Release 未含 " + ARCH + " 架构 fpk 附件" }));
       return send(200, JSON.stringify({ ok: true, url: asset.url, tag: rel.tag_name, size: asset.size || 0 }));
@@ -2117,6 +2123,7 @@ const server = http.createServer(async (req, res) => {
     if (u.pathname === "/api/plugins/add" && req.method === "POST") {
       const { name } = await readBody(req);
       if (!/^[@a-zA-Z0-9._/-]+$/.test(name || "")) return send(400, JSON.stringify({ ok: false, err: "bad name" }));
+      if (!pluginCompatible(name)) return send(200, JSON.stringify({ ok: false, err: `${name} 不支持当前平台 ${PLATFORM}` }));
       // 官方插件版本跟随 dsh: @deepseek-ai/ 作用域且未显式带 @版本/@tag 时,
       // 钉到已装 dsh 版本再装 — 该作用域 dist-tags 的 latest 可能指向 alpha
       // (如 voice-input-bundle latest=0.1.7-alpha.1), 与运行中的 rc 版不匹配
