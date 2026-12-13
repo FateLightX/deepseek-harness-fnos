@@ -73,6 +73,7 @@ fnOS `10.0.0.5` 首次启动发现 Node 26 官方二进制依赖 `libatomic.so.1
 | NAS 当前默认工作区 | ✅ `e416e846-416b-444e-8f4e-ca9e7271a734` / `DS Bot` / `/vol1/@appshare/dsh/dsh_home/bot/workspace` |
 | 服务状态 | ✅ dsh `28000`、面板 `28001` 均返回 200，面板 `health: OK` |
 | 浏览器强制刷新 | ✅ 直接打开 NAS dsh 后加载 `DS Bot`；DOM 中不存在“无法创建默认工作区”或“选择工作区”报错文本 |
+| 整包覆盖安装 | ✅ x86 Artifact SHA-256 `36041ce79dee044113491d388f29ec27cac4746b2d1b78c252b18bc7b966f175`；iframe fpk SHA-256 `dca8a2fea79dc4180c4b033e46a08aaad42cfb8253264107afabe0da358f07bf`；`hot-apply: success`，默认工作区保留 |
 | 运行时依赖 | ✅ manifest 仅声明 `bunjs`，构建日志确认 `nodejs_v24` 检查通过，内置 Node.js `v26.15.0` / npm `11.21.3` |
 
 | 架构 | Run | 结果 | Artifact |
