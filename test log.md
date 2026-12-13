@@ -64,6 +64,24 @@ fnOS `10.0.0.5` 首次启动发现 Node 26 官方二进制依赖 `libatomic.so.1
 | x86 | `49006153965` | ✅ success（2m8s） | `dsh-fpk-x86-3d02a99`，约 549 MB |
 | ARM | `49006155785` | ✅ success（2m53s） | `dsh-fpk-arm-3d02a99`，约 547 MB |
 
+### 默认工作区迁移与最终双架构构建
+
+| 检查项 | 结果 |
+|---|---|
+| 旧 registry 迁移 | ✅ 缺少 `global.defaultWorkspaceId` 时，从 `workspaceIds` 中选择首个有效记录并原子写入 |
+| 迁移幂等 | ✅ 第二次启动输出 `workspace default: already set`，不再改写 registry |
+| NAS 当前默认工作区 | ✅ `e416e846-416b-444e-8f4e-ca9e7271a734` / `DS Bot` / `/vol1/@appshare/dsh/dsh_home/bot/workspace` |
+| 服务状态 | ✅ dsh `28000`、面板 `28001` 均返回 200，面板 `health: OK` |
+| 浏览器强制刷新 | ✅ 直接打开 NAS dsh 后加载 `DS Bot`；DOM 中不存在“无法创建默认工作区”或“选择工作区”报错文本 |
+| 运行时依赖 | ✅ manifest 仅声明 `bunjs`，构建日志确认 `nodejs_v24` 检查通过，内置 Node.js `v26.15.0` / npm `11.21.3` |
+
+| 架构 | Run | 结果 | Artifact |
+|---|---|---|---|
+| x86 | `49081946368` | ✅ success（1m50s） | `dsh-fpk-x86-b8f9a9e`，约 549 MB；SHA-256 `36041ce79dee044113491d388f29ec27cac4746b2d1b78c252b18bc7b966f175` |
+| ARM | `49081947126` | ✅ success（3m22s） | `dsh-fpk-arm-b8f9a9e`，约 547 MB；SHA-256 `d085c3094e37e8a903d133b15cb1d22bfc06ccc315cb88948c275fe21e88eaee` |
+
+> 构建提交 `b8f9a9ef4cc37c7123a27d6a291193cf8c556c8e`。两个 run 均成功生成 url / iframe 两版 fpk 并上传 Artifact；未自动创建 Release。
+
 ---
 
 ## 0.1.5-rc.2 (2026-09-13)
