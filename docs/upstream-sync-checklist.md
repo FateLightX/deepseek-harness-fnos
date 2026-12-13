@@ -127,6 +127,7 @@ grep 'install_dep_apps' manifest   # 期望 bunjs
 | webserver wildcard | `isWildcardAddress(parsed)` 校验仍存在 | 统一补丁放行 `0.0.0.0` |
 | Settings host mode | `SettingsDescribeMirror` 仍在 | Python 补丁写 native 标记 |
 | `--trusted-host` | 仍是 variadic CLI 参数 | `cmd/main` 单 flag 拼所有值 |
+| 默认工作区 registry | 0.3 要求 `global.defaultWorkspaceId` | `cmd/patch_workspace_default.js` 幂等补齐 |
 
 本机 smoke：Node.js 26.15 加载 0.3.0-rc.1 包，应用补丁后根页面无 Cookie 返回 200，可信 Host/Origin 的探测 API 返回 404 而非 401。
 

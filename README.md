@@ -265,6 +265,7 @@ deepseek-harness-fnos/
 │   ├── dashboard.js             28001 管理面板
 │   ├── proxy.py                 统一网关代理（app.sock → 127.0.0.1:28000）
 │   ├── patch_runtime_compat.js 0.3 Authentication Provider / 附件 / wildcard 兼容补丁
+│   ├── patch_workspace_default.js 0.3 默认工作区 registry 迁移
 │   ├── sync_corepack_runtime.sh 将 corepack 依赖同步进 Node 26 runtime
 │   └── patch_settings_memory.py 设置页 memory→host 补丁
 ├── dashboard-app/               DSH 管理面板独立桌面窗口应用（伴生 fpk 包，platform = all 通用架构）

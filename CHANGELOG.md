@@ -17,6 +17,7 @@
 - 新增 `scripts/prepare-node-runtime.sh`：按 x86 / ARM 下载官方 Node.js v26.15.0 与 Debian `libatomic1`，校验 SHA-256，生成无 symlink 的 npm / npx wrapper；新增 `cmd/sync_corepack_runtime.sh` 把 corepack 依赖同步进内置 runtime，兼容 fnpack 打包限制。
 - Node 26 官方二进制依赖 `libatomic.so.1`，部分 fnOS 未安装该共享库；runtime wrapper 与 `cmd/main` 自动设置 `LD_LIBRARY_PATH`，避免 `libatomic.so.1: cannot open shared object file`。
 - `manifest` 的 `install_dep_apps` 从 `nodejs_v24:bunjs` 收敛为 `bunjs`；启动、在线安装、升级和 401 热修都不再寻找 fnOS Node 24。
+- 新增默认工作区迁移：旧版 `storages/workspace.json` 若只有 `workspaceIds`、缺少 0.3 的 `defaultWorkspaceId`，启动时自动把首个有效工作区设为默认，避免前端持续提示“无法创建默认工作区”。
 - `cmd/main` 优先运行 fpk 内置的精确 dsh 版本，避免宿主机全局旧版 `dsh` 抢占；Agent 环境的 `node` / `npm` / `npx` / `corepack` 均来自内置运行时。
 - 管理面板读取官方 bundle 的 `dsh.bundle.platforms`，隐藏并拒绝安装当前 Linux 平台不支持的插件（如 macOS / Windows 专用 CUA bundle），避免重演插件树启动失败。
 - `build-fpk.yml` 使用 Node.js 26.15.0 构建，并在打包前硬校验内置 runtime、corepack、auth bypass、附件、wildcard 和 settings 补丁。
