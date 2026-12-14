@@ -2,6 +2,44 @@
 
 > 记录开发/测试迭代的历史更新详情。正式功能点聚合见 `CHANGELOG.md`。
 
+## 0.3.0-rc.2 (2026-12-14)
+
+> 升级上游 `@deepseek-ai/dsh@0.3.0-rc.2`。本机完成依赖安装、运行时补丁与包内产物核验；GitHub Actions 双架构构建成功并发布到 Release。
+
+### 本机包级 smoke
+
+| 检查项 | 结果 |
+|--------|------|
+| npm 包版本 | ✅ `@deepseek-ai/dsh@0.3.0-rc.2`，`engines.node = ^24.22.3 || >=26.13.1` |
+| 依赖重点 | ✅ `dsh-cua-bundle` 已移除，`dsh-cua-mcp@0.3.0-rc.2` 就位 |
+| runtime compat | ✅ Authentication Provider / attachment / wildcard bind 三个锚点全部命中 |
+| Settings | ✅ `SettingsDescribeMirror` 命中，脚本写 native 标记 |
+| polyfill | ✅ `dsh-web-frontend/dist/index.html` 注入成功 |
+| 版本命令 | ✅ `node app/server/node_modules/@deepseek-ai/dsh/lib/bin.js --version` → `0.3.0-rc.2` |
+
+### GitHub Actions 双架构构建与 Release
+
+| 架构 | Run | 结果 | Release 资产 |
+|---|---|---|---|
+| x86 | `49305642612` | ✅ success | `dsh-0.3.0-rc.2-x86.fpk` / `dsh-0.3.0-rc.2-iframe-x86.fpk` |
+| ARM | `49305647779` | ✅ success | `dsh-0.3.0-rc.2-arm.fpk` / `dsh-0.3.0-rc.2-iframe-arm.fpk` |
+
+构建提交 `7f27251`。Release `v0.3.0-rc.2` 另含 `dsh-dashboard-v1.0.2.fpk`，不是 draft / prerelease。
+
+### 发布资产校验
+
+| 资产 | SHA-256 | 校验 |
+|---|---|---|
+| `dsh-0.3.0-rc.2-arm.fpk` | `7ab7004cb1d13673e96892f527405a6dc758fe37283961ca42660028b2d7f560` | ✅ 下载后与 GitHub digest 一致 |
+| `dsh-0.3.0-rc.2-iframe-arm.fpk` | `aa3bccf83120268ebe38b37af29e87fa77174a132957ce0ce2449fc1a697c9ef` | ✅ 下载后与 GitHub digest 一致 |
+| `dsh-0.3.0-rc.2-iframe-x86.fpk` | `0f01616f44024242c7399199e0cb81538b1dc77eb9bc57c8a62ce90e789dbcc1` | ✅ 下载后与 GitHub digest 一致 |
+| `dsh-0.3.0-rc.2-x86.fpk` | `d746ec90543ee6a2dc718d1ebcbe2996c0af7b152bee7a7d09e73cc84284df61` | ✅ 下载后与 GitHub digest 一致 |
+| `dsh-dashboard-v1.0.2.fpk` | `02b6481bde662721a87548ac2c3a3eb02b96e691e04c207116c1db0646de4e32` | ✅ 下载后与 GitHub digest 一致 |
+
+四个主 fpk 均可正常解出 `app.tgz`；包内 manifest 分别为 `platform=arm` / `x86`，dsh 版本均为 `0.3.0-rc.2`，Node runtime 分别为 ARM aarch64 / x86-64 ELF，关键补丁标记均为 1。
+
+> NAS `10.0.0.5` 当前无免密 SSH，尚未执行 rc.2 覆盖安装；设备仍为已运行的 `0.3.0-rc.1`。
+
 ## 0.3.0-rc.1 (2026-12-12)
 
 > 上游 0.3 首个 RC 适配。重点验证 Node.js 26.15.0 内置运行时和新版 Authentication Provider 补丁。
