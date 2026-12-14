@@ -1,8 +1,8 @@
 appname               = dsh
-version               = 0.3.0-rc.2
+version               = 0.3.0-rc.2.1
 display_name          = DeepSeek Harness
 desc                  = DeepSeek Harness 自托管版 — 基于 @deepseek-ai/dsh v0.3.0-rc.2，内置 Node.js 26.15.0，局域网直连 NAS_IP:28000，管理面板 :28001
-changelog             = v0.3.0-rc.2: 对齐上游 0.3.0-rc.2；Computer Use 内置化、旧 agents 配置兼容与 CUA helper 签名，保留 fnOS 信任围栏、Node.js 26 运行时、管理面板和离线安装
+changelog             = v0.3.0-rc.2.1: 本地安全修复重发布 — 管理面板补 Origin/Referer 跨站围栏与 JSON Content-Type 校验、IPv6 Host 解析、凭据配置统一落数据区；网关代理支持 chunked 请求体并修复 WebSocket 101 握手；伴生面板代理堵住 :28003 直连绕过围栏；热安装改用临时目录并校验归档穿越/符号链接
 platform              = x86
 source                = thirdparty
 maintainer            = deepseek-ai

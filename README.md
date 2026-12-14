@@ -30,7 +30,7 @@
 | ARM | `dsh-<版本>-iframe-arm.fpk` | **推荐**：fnOS 桌面窗口内打开 |
 | ARM | `dsh-<版本>-arm.fpk` | 桌面图标在浏览器新标签页打开 |
 
-> 版本号**严格对齐上游** `@deepseek-ai/dsh` 发行版（如 `0.3.0-rc.2`），本地修复不单独抬版本号。
+> 版本号格式为「上游 `@deepseek-ai/dsh` 发行版 + 纯数字本地构建段」（如 `0.3.0-rc.2`、`0.3.0-rc.2.1`）。上游升级时对齐上游号，纯本地修复重发布时构建段递增，保证每个 fpk 版本号唯一且严格递增 —— 同号重打包会被 fnOS 判「已安装」静默跳过。详见 [docs/packaging-fpk.md](docs/packaging-fpk.md)。
 > 全部为**离线包**（内置对应架构的 `node_modules`、官方 Node.js `26.15.0`、`libatomic.so.1` 与 corepack），安装时无需联网拉取 dsh；0.3 依赖树更大，单个 fpk 会明显大于旧版。0.1.7 起 fpk 超过 Gitee 附件 100 MB 上限，**安装包只在 GitHub Release 提供**。
 > 依赖应用：只声明 **bunjs**（manifest `install_dep_apps = bunjs`）。Node.js 26.15.0、npm、npx、corepack 与 libatomic 全部随 fpk 内置，不再依赖或安装 fnOS `nodejs_v24`。
 > ARM 版在 `manylinux_2_28` 容器中编译原生模块，要求系统 glibc ≥ 2.28（fnOS ARM 设备为 Debian 12 / glibc 2.36）。
@@ -294,7 +294,7 @@ deepseek-harness-fnos/
 gh workflow run build-fpk.yml --ref main -f arch=x86     # 或 -f arch=arm（默认 arm）
 gh run watch                                             # 产物: gh run download <run-id>
 # 打包完成后直接上传到 Release（不存在则创建，同名资产覆盖）
-gh workflow run build-fpk.yml -f arch=x86 -f release_tag=v0.3.0-rc.2
+gh workflow run build-fpk.yml -f arch=x86 -f release_tag=v0.3.0-rc.2.1
 ```
 
 **伴生管理面板窗口应用在线打包**：`build-dashboard-app.yml`，按需手动触发
@@ -302,7 +302,7 @@ gh workflow run build-fpk.yml -f arch=x86 -f release_tag=v0.3.0-rc.2
 ```bash
 gh workflow run build-dashboard-app.yml --ref main
 # 可选：把 fpk 作为附加产物挂到 dsh 主应用已有的 Release 上（伴生应用不单独打 tag）
-gh workflow run build-dashboard-app.yml -f release_tag=v0.3.0-rc.2
+gh workflow run build-dashboard-app.yml -f release_tag=v0.3.0-rc.2.1
 ```
 
 | 输入 | 说明 | 默认 |
