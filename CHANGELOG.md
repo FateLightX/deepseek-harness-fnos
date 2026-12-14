@@ -1,5 +1,26 @@
 # CHANGELOG
 
+## 🚀 0.3.0-rc.2.1 (2026-12-14)
+
+> 上游 `@deepseek-ai/dsh` 仍为 **0.3.0-rc.2**（无新 rc），本版为本地安全修复重发布；版本号按构建段规则递增，避免 fnOS 对同版本 / rc 号静默跳过。
+
+### 🔒 安全加固
+
+- **管理面板跨站围栏**：`cmd/dashboard.js` 此前只校验 `Host` 头，恶意网页可用 `fetch` 向 `NAS_IP:28001` 发起写操作（改代理、装插件、下发热更新）。现对全部写请求校验 `Origin` / `Referer` 是否落在信任围栏内，`Origin: null` 一律拒绝；并强制 `/api/*` 写接口使用 `application/json`，与围栏互为第二道闸。
+- **伴生面板 `:28003` 绕过**：`dashboard-app/cmd/proxy.py` 原按 URL 前缀判定网关入口，直连 `:28003/app/dsh-dashboard/...` 即可带着任意 `Host` / `Origin` 通过。现改为按连接来源判定，仅 Unix Socket（fnOS 统一网关）才重写 `Host` / `Origin`。
+- **热安装提权面**：`cmd/main hot_apply` 以 root 解包 fpk，现改用 `mktemp -d` 生成临时目录，并在停服前校验归档条目（绝对路径 / `..` 穿越 / 符号链接），失败时保持服务运行；`cmd/` 替换目标若为符号链接则跳过。
+
+### 🔧 缺陷修复
+
+- `cmd/proxy.py` 支持解码 `Transfer-Encoding: chunked` 请求体后按定长转发；WebSocket 握手响应头加 64KB 上限；`101` 保留 `Connection: Upgrade` / `Upgrade`（此前被当 hop-by-hop 头剥掉导致握手失败）；非 `101` 按 `Content-Length` 补齐 body；`Origin` / `Referer` 改为大小写不敏感重写。
+- 管理面板 `Host` 解析支持 IPv6 字面量（`[::1]:28001` 此前被误判 403）。
+- 管理面板凭据类配置（`proxy.conf` / `trusted_hosts.conf`）统一走数据区 `CRED_DIR`，不再依赖可能在共享布局下指向 `@appshare` 的 `DSH_HOME`。
+- `cmd/main` 停服改为 `SIGTERM` → 轮询 → `SIGKILL`，端口释放前确认不再 LISTEN，避免刚 `-9` 完立即 bind 撞 `EADDRINUSE`。
+- 管理面板配置写入（`package.json` / `auto-update.conf` / `proxy.conf`）改为临时文件 + `rename` 原子写。
+- 一键下载前的清理仅限 `dsh-*` 产物，不再清空用户授权目录里的其他 fpk。
+- `install_callback` / `config_callback` / `cmd/main` 的 `sed 's#^https\?://#'` 改为 `sed -E 's#^https?://#'`，不依赖 GNU 扩展。
+- 移除 `cmd/main` 中约 200 行已过时的内联补丁副本，统一以 `cmd/patch_runtime_compat.js` 为唯一补丁源。
+
 ## 🚀 0.3.0-rc.2 (2026-12-14)
 
 > 升级上游 `@deepseek-ai/dsh` 至 **0.3.0-rc.2**。本版将 Computer Use 从实验插件提升为内置能力，并修复旧 profile 配置兼容与会话面板交互；Node.js 26.15.0 运行时和 fnOS 本地补丁继续保留。
