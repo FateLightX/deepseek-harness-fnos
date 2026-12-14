@@ -120,6 +120,24 @@ done
 
 log() { echo "[$(date '+%F %T')] $*" >> "${LOG}"; }
 
+# 端口是否处于 LISTEN (stop / start / restart-dashboard 共用).
+# 优先读 /proc/net/tcp{,6} (Linux 原生, 无外部依赖, 不受 busybox 差异影响),
+# 退化为 fuser; 都不可用时返回 1 (视为已释放, 由调用方超时兜底).
+port_busy() {
+    local p="$1" hex
+    hex="$(printf '%04X' "${p}")"
+    if [ -r /proc/net/tcp ]; then
+        # 第 4 列为本地地址: 主机:端口(hex), 第 2 列状态 0A = LISTEN
+        awk -v h=":${hex}" '$4=="0A" && $2 ~ (h "$") {f=1} END{exit !f}' /proc/net/tcp 2>/dev/null && return 0
+        [ -r /proc/net/tcp6 ] && awk -v h=":${hex}" '$4=="0A" && $2 ~ (h "$") {f=1} END{exit !f}' /proc/net/tcp6 2>/dev/null && return 0
+        return 1
+    fi
+    if command -v fuser >/dev/null 2>&1; then
+        fuser "${p}/tcp" >/dev/null 2>&1 && return 0 || return 1
+    fi
+    return 1
+}
+
 # 数据迁移: 旧布局 (全部在 @appdata/<app>/dsh_home) → 新布局:
 #   工作空间/会话 → ${WORK_HOME} (@appshare, 卸载不删、文件管理器可见)
 #   凭据类文件   → 留在 ${DSH_HOME} (@appdata, 不对外共享)
@@ -214,9 +232,16 @@ start_dsh() {
     local port_pids
     port_pids="$(fuser "${DSH_PORT}/tcp" 2>/dev/null || true)"
     if [ -n "${port_pids}" ]; then
-        log "WARN: port ${DSH_PORT} occupied by [${port_pids}], killing stale process..."
-        fuser -k -9 "${DSH_PORT}/tcp" 2>/dev/null || true
-        sleep 1
+        log "WARN: port ${DSH_PORT} occupied by [${port_pids}], terminating stale process..."
+        # 先 TERM 给优雅退出机会, 轮询释放; 仍占用再 KILL, 避免刚 -9 完立刻 bind 撞 EADDRINUSE
+        fuser -k -TERM "${DSH_PORT}/tcp" 2>/dev/null || true
+        local pw=0
+        while port_busy "${DSH_PORT}" && [ "${pw}" -lt 6 ]; do sleep 0.5; pw=$((pw + 1)); done
+        if port_busy "${DSH_PORT}"; then
+            log "WARN: port ${DSH_PORT} still busy after TERM, force killing"
+            fuser -k -9 "${DSH_PORT}/tcp" 2>/dev/null || true
+            sleep 1
+        fi
     fi
     # 数据落点切换 (issue #2): 工作空间/会话迁到 @appshare, 凭据留 @appdata.
     # 失败时 HOME_DIR 回退 DSH_HOME → 行为与旧版完全一致 (不清数据、不影响启动).
@@ -425,7 +450,7 @@ PATCHEOF
     # 自动清理: 去掉 http(s):// 前缀与结尾 /, 否则非法条目会让整个 trustedHosts 加载失败 → 全 403.
     if [ -f "${DSH_HOME}/trusted_hosts.conf" ]; then
         while IFS= read -r raw_host; do
-            host="$(printf '%s' "${raw_host}" | sed -e 's#^https\?://##' -e 's#/$##' -e 's/[[:space:]]//g')"
+            host="$(printf '%s' "${raw_host}" | sed -E -e 's#^https?://##' -e 's#/$##' -e 's/[[:space:]]//g')"
             [ -z "${host}" ] && continue
             case "${host}" in \#*) continue;; esac
             TRUSTED_HOST_VALUES="${TRUSTED_HOST_VALUES} ${host}"
@@ -453,213 +478,7 @@ PATCHEOF
         }
         log "runtime-compat patch: $(printf '%s' "${compat_out}" | tr '\n' ';')"
     else
-        log "runtime-compat patch: script or node missing, fall back to inline legacy patches"
-    # 放宽 dsh 特权 API (/api/settings.* 等) 的回环钉扎:
-    # 上游对 PRIVILEGED_METHODS 硬编码只信回环, 局域网直连 API 全 403.
-    # 幂等 patch dsh-client-connection, 让特权 API 也用 --trusted-host 列表.
-    # 多路径定位 CC_LIB (DSH_JS 可能因软链/部署差异为空, 直接探测 node_modules 位置)
-    CC_LIB=""
-    for cand in \
-        "$(dirname "$(dirname "${DSH_JS}")")/dsh-client-connection/lib/index.js" \
-        "${APP_DIR}/target/server/node_modules/@deepseek-ai/dsh-client-connection/lib/index.js" \
-        "${APP_DIR}/server/node_modules/@deepseek-ai/dsh-client-connection/lib/index.js" \
-        "${APP_VOL}/@appcenter/deepseek-harness/server/node_modules/@deepseek-ai/dsh-client-connection/lib/index.js" \
-        "${APP_VOL}/@appcenter/dsh/server/node_modules/@deepseek-ai/dsh-client-connection/lib/index.js" \
-        "/vol4/@appcenter/deepseek-harness/server/node_modules/@deepseek-ai/dsh-client-connection/lib/index.js" \
-        "/vol4/@appcenter/dsh/server/node_modules/@deepseek-ai/dsh-client-connection/lib/index.js"; do
-        [ -f "$cand" ] && CC_LIB="$cand" && break
-    done
-    if [ -n "${CC_LIB}" ]; then
-        # patch 结果落 app.log (远程可诊断, 否则只打 stdout 装完即丢)
-        patch_out=$(/usr/bin/python3 - "${CC_LIB}" <<'PATCHPY'
-import sys
-p = sys.argv[1]
-s = open(p, encoding="utf-8").read()
-changed = False
-old1 = 'PRIVILEGED_METHODS.has(method) && !isTrustedApiRequest(request, []))'
-new1 = 'PRIVILEGED_METHODS.has(method) && !isTrustedApiRequest(request, trustedHosts))'
-if old1 in s and new1 not in s:
-    s = s.replace(old1, new1); changed = True
-old2 = 'if (interceptor.options.authority == "loopback" && !isTrustedApiRequest(request, []))'
-old2b = 'if (interceptor.options.authority === "loopback" && !isTrustedApiRequest(request, []))'
-new2 = 'if (interceptor.options.authority === "loopback" && !isTrustedApiRequest(request, this.trustedHosts))'
-if old2b in s and new2 not in s:
-    s = s.replace(old2b, new2); changed = True
-elif old2 in s and new2 not in s:
-    s = s.replace(old2, new2); changed = True
-old3 = 'const trustedHosts = options.authority === "loopback" ? [] : this.trustedHosts;'
-new3 = 'const trustedHosts = this.trustedHosts;'
-if old3 in s and new3 not in s:
-    s = s.replace(old3, new3); changed = True
-# 浏览器鉴权放行: dsh web 启动铸一次性 launch token (打印在日志), 浏览器凭
-# GET /?token= 换 30 天 authority 绑定 cookie; 裸开 / 无 cookie 即 401
-# "authentication required; reopen the URL printed by dsh web" — fpk 桌面入口
-# 是静态 URL, 每次重启 token 都变, 用户没法感知. 放行依据: Host/Origin 信任
-# 围栏 (api-request-trust, 403) 在鉴权 (401) 之前执行, 能走到鉴权的请求必然
-# 已属于 loopback / --trusted-host 白名单 — 与上面特权 API 放行是同一信任决策.
-old4 = "isAuthenticated(request) {\n\t\tconst authority = requestAuthority(request.headers);"
-new4 = "isAuthenticated(request) {\n\t\treturn true; /* fnos-fpk: browser token auth off, host/origin trust fence is the gate */\n\t\tconst authority = requestAuthority(request.headers);"
-old4b = "isAuthenticated(request, secure = false) {\n\t\treturn this.authenticate(request, secure)?.version === COOKIE_PAYLOAD_VERSION;"
-new4b = "isAuthenticated(request, secure = false) {\n\t\treturn true; /* fnos-fpk: browser token auth off, host/origin trust fence is the gate */\n\t\treturn this.authenticate(request, secure)?.version === COOKIE_PAYLOAD_VERSION;"
-if old4 in s and new4 not in s:
-    s = s.replace(old4, new4); changed = True
-elif old4b in s and new4b not in s:
-    s = s.replace(old4b, new4b); changed = True
-if changed:
-    open(p, "w", encoding="utf-8").write(s)
-    print("privileged-fence patched" if new1 in s or new2 in s else "privileged-fence already patched", end="")
-    print(" + browser-auth bypassed" if (new4 in s or new4b in s) else " + browser-auth patch FAILED (pattern mismatch)")
-elif "isTrustedApiRequest(request, this.trustedHosts)" in s \
-        or "isTrustedApiRequest(request, this.trustedHosts," in s \
-        or "isTrustedApiRequest(request, trustedHosts)" in s:
-    print("privileged-fence native in upstream (>=0.1.2), no patch needed")
-else:
-    print("privileged-fence already patched")
-if new4 in s or new4b in s:
-    print("browser-auth: token auth off (trust fence only); launch-token URLs still redirect to clean /")
-elif old4 in s or old4b in s:
-    print("WARNING: browser-auth patch did not apply — desktop entry will 401 until token URL visited")
-PATCHPY
-2>&1)
-        # python3 不可用/失败时用内置 Node 26 兜底;
-        # 部分 fnOS 环境 /usr/bin/python3 缺失曾致补丁静默失败 → 桌面 401
-        if [ -z "$patch_out" ] || echo "$patch_out" | grep -qi "error\|traceback\|not found"; then
-            log "privileged-fence patch: python3 不可用或失败, 尝试 node 兜底"
-            patch_out=$("${NODE_BIN:-node}" -e '
-const fs = require("fs");
-const p = process.argv[1];
-let s = fs.readFileSync(p, "utf8"), changed = false;
-const reps = [
-  ["PRIVILEGED_METHODS.has(method) && !isTrustedApiRequest(request, []))",
-   "PRIVILEGED_METHODS.has(method) && !isTrustedApiRequest(request, trustedHosts))"],
-  ["if (interceptor.options.authority === \"loopback\" && !isTrustedApiRequest(request, []))",
-   "if (interceptor.options.authority === \"loopback\" && !isTrustedApiRequest(request, this.trustedHosts))"],
-  ["const trustedHosts = options.authority === \"loopback\" ? [] : this.trustedHosts;",
-   "const trustedHosts = this.trustedHosts;"],
-  ["isAuthenticated(request) {\n\t\tconst authority = requestAuthority(request.headers);",
-   "isAuthenticated(request) {\n\t\treturn true; /* fnos-fpk: browser token auth off, host/origin trust fence is the gate */\n\t\tconst authority = requestAuthority(request.headers);"],
-  ["isAuthenticated(request, secure = false) {\n\t\treturn this.authenticate(request, secure)?.version === COOKIE_PAYLOAD_VERSION;",
-   "isAuthenticated(request, secure = false) {\n\t\treturn true; /* fnos-fpk: browser token auth off, host/origin trust fence is the gate */\n\t\treturn this.authenticate(request, secure)?.version === COOKIE_PAYLOAD_VERSION;"]
-];
-for (const [o, n] of reps) { if (s.includes(o) && !s.includes(n)) { s = s.split(o).join(n); changed = true; } }
-if (changed) { fs.writeFileSync(p, s); console.log("node fallback: patched"); }
-else if (reps.some(([,n]) => s.includes(n)) || s.includes("fnos-fpk: browser token auth off")) console.log("already patched");
-else console.log("WARNING: no pattern matched (upstream code changed?)");
-' "${CC_LIB}" 2>&1)
-        fi
-        log "privileged-fence patch: ${patch_out:-no output}"
-    else
-        log "privileged-fence patch: SKIP (dsh-client-connection/lib/index.js 未找到, CC_LIB 定位失败 — 检查安装布局)"
-    fi
-
-    # 修复图片/附件持久化向上同步触发 @appshare EACCES 权限错误 (issue #9):
-    # dsh-attachment-local 的 ensureDurableHome 默认把 boundary 设为 parse(home).root,
-    # 会从 @appshare/dsh/dsh_home 一路向上 fs.open 父目录进行 fsync 同步.
-    # fnOS 的 @appshare 是系统共享目录, 普通 dsh 账号无权读取/open /volX/@appshare,
-    # 导致上传图片时抛出 EACCES 被包装成 session/agent-busy 假死拒绝.
-    # 幂等补丁将 boundary 限制在 home 自身, 避免越界同步宿主系统目录.
-    ATTACH_LIB=""
-    for cand in \
-        "$(dirname "$(dirname "${DSH_JS}")")/dsh-attachment-local/lib/index.js" \
-        "${APP_DIR}/target/server/node_modules/@deepseek-ai/dsh-attachment-local/lib/index.js" \
-        "${APP_DIR}/server/node_modules/@deepseek-ai/dsh-attachment-local/lib/index.js" \
-        "${APP_VOL}/@appcenter/deepseek-harness/server/node_modules/@deepseek-ai/dsh-attachment-local/lib/index.js" \
-        "${APP_VOL}/@appcenter/dsh/server/node_modules/@deepseek-ai/dsh-attachment-local/lib/index.js" \
-        "/vol4/@appcenter/deepseek-harness/server/node_modules/@deepseek-ai/dsh-attachment-local/lib/index.js" \
-        "/vol4/@appcenter/dsh/server/node_modules/@deepseek-ai/dsh-attachment-local/lib/index.js"; do
-        [ -f "$cand" ] && ATTACH_LIB="$cand" && break
-    done
-    if [ -n "${ATTACH_LIB}" ]; then
-        attach_patch_out=$(/usr/bin/python3 - "${ATTACH_LIB}" <<'ATTACHPY'
-import sys
-p = sys.argv[1]
-s = open(p, encoding="utf-8").read()
-old = "await ensureDurableDirectory(home, parse(home).root);"
-new = "await ensureDurableDirectory(home, home); /* dsh-fnos: do not sync ancestor outside dsh home (issue #9) */"
-if new in s:
-    print("attachment-durability patch: already patched")
-elif old in s:
-    s = s.replace(old, new)
-    open(p, "w", encoding="utf-8").write(s)
-    print("attachment-durability patch: patched")
-else:
-    print("attachment-durability patch: SKIP (upstream changed?)")
-ATTACHPY
-2>&1)
-        if [ -z "$attach_patch_out" ] || echo "$attach_patch_out" | grep -qi "error\|traceback\|not found"; then
-            attach_patch_out=$("${NODE_BIN:-node}" -e '
-const fs = require("fs");
-const p = process.argv[1];
-let s = fs.readFileSync(p, "utf8");
-const old = "await ensureDurableDirectory(home, parse(home).root);";
-const rep = "await ensureDurableDirectory(home, home); /* dsh-fnos: do not sync ancestor outside dsh home (issue #9) */";
-if (s.includes(rep)) { process.stdout.write("attachment-durability patch: already patched (node)"); }
-else if (s.includes(old)) {
-  s = s.replace(old, rep);
-  fs.writeFileSync(p, s);
-  process.stdout.write("attachment-durability patch: patched (node)");
-} else {
-  process.stdout.write("attachment-durability patch: SKIP (upstream changed?) (node)");
-}
-' "${ATTACH_LIB}" 2>&1)
-        fi
-        log "${attach_patch_out}"
-    else
-        log "attachment-durability patch: SKIP (dsh-attachment-local/lib/index.js 未找到)"
-    fi
-    # 放宽 dsh-host-webserver 的 0.0.0.0 (wildcard) 绑定限制 (0.2.1+):
-    # 上游 0.2.1-rc.2 在 dsh-host-webserver/lib/index.js 引入了 isWildcardAddress 校验，
-    # 强制拒绝 host 为 "0.0.0.0" 的绑定配置，抛出:
-    # "webserver: host 0.0.0.0 is an unspecified (wildcard) address... bind one concrete IPv4..."
-    # 导致 cordis.patch.yml 覆盖 0.0.0.0 无法启动 (局域网直连依赖该绑定)。
-    # 幂等补丁放宽该限制，允许在 fnOS 局域网环境下监听 0.0.0.0。
-    WS_LIB=""
-    for cand in \
-        "$(dirname "$(dirname "${DSH_JS}")")/dsh-host-webserver/lib/index.js" \
-        "${APP_DIR}/target/server/node_modules/@deepseek-ai/dsh-host-webserver/lib/index.js" \
-        "${APP_DIR}/server/node_modules/@deepseek-ai/dsh-host-webserver/lib/index.js" \
-        "${APP_VOL}/@appcenter/deepseek-harness/server/node_modules/@deepseek-ai/dsh-host-webserver/lib/index.js" \
-        "${APP_VOL}/@appcenter/dsh/server/node_modules/@deepseek-ai/dsh-host-webserver/lib/index.js" \
-        "/vol4/@appcenter/deepseek-harness/server/node_modules/@deepseek-ai/dsh-host-webserver/lib/index.js" \
-        "/vol4/@appcenter/dsh/server/node_modules/@deepseek-ai/dsh-host-webserver/lib/index.js"; do
-        [ -f "$cand" ] && WS_LIB="$cand" && break
-    done
-    if [ -n "${WS_LIB}" ]; then
-        ws_patch_out=$(/usr/bin/python3 - "${WS_LIB}" <<'WSPY'
-import sys
-p = sys.argv[1]
-s = open(p, encoding="utf-8").read()
-old = "if (isWildcardAddress(parsed)) throw new Error("
-new = "if (false && isWildcardAddress(parsed)) throw new Error( /* dsh-fnos: allow 0.0.0.0 bind */"
-if new in s:
-    print("host-webserver-wildcard patch: already patched")
-elif old in s:
-    s = s.replace(old, new)
-    open(p, "w", encoding="utf-8").write(s)
-    print("host-webserver-wildcard patch: patched")
-else:
-    print("host-webserver-wildcard patch: native or not found")
-WSPY
-2>&1)
-        if [ -z "$ws_patch_out" ] || echo "$ws_patch_out" | grep -qi "error\|traceback\|not found"; then
-            ws_patch_out=$("${NODE_BIN:-node}" -e '
-const fs = require("fs");
-const p = process.argv[1];
-let s = fs.readFileSync(p, "utf8");
-const old = "if (isWildcardAddress(parsed)) throw new Error(";
-const rep = "if (false && isWildcardAddress(parsed)) throw new Error( /* dsh-fnos: allow 0.0.0.0 bind */";
-if (s.includes(rep)) { process.stdout.write("host-webserver-wildcard patch: already patched (node)"); }
-else if (s.includes(old)) {
-  s = s.replace(old, rep);
-  fs.writeFileSync(p, s);
-  process.stdout.write("host-webserver-wildcard patch: patched (node)");
-} else {
-  process.stdout.write("host-webserver-wildcard patch: native or not found (node)");
-}
-' "${WS_LIB}" 2>&1)
-        fi
-        log "${ws_patch_out}"
-    fi
+        log "runtime-compat patch: script or node missing — 旧版内联补丁已移除, 请重装/热更新 fpk 以恢复 ${COMPAT_SCRIPT}"
     fi
 
     # 启动 dsh web: 不带 --host (让 patch 的 0.0.0.0 生效), 显式传 --port + trusted-host
@@ -789,22 +608,7 @@ restart_dashboard() {
     rm -f "${DASH_PID}" 2>/dev/null
     # 等面板端口真正释放再拉起. 旧进程可能正在优雅退出 (面板自身有自退兜底),
     # 提前 bind 会 EADDRINUSE → 新进程直接死掉.
-    # 探测: 优先读 /proc/net/tcp{,6} (Linux 原生, 无外部依赖, 不受 busybox 差异影响),
-    # 退化为 fuser, 都不可用则跳过 (靠面板启动自身兜底).
-    port_busy() {
-        local p="$1" hex
-        hex="$(printf '%04X' "${p}")"
-        if [ -r /proc/net/tcp ]; then
-            # 第 4 列为本地地址: 主机:端口(hex), 第 2 列状态 0A = LISTEN
-            awk -v h=":${hex}" '$4=="0A" && $2 ~ (h "$") {f=1} END{exit !f}' /proc/net/tcp 2>/dev/null && return 0
-            [ -r /proc/net/tcp6 ] && awk -v h=":${hex}" '$4=="0A" && $2 ~ (h "$") {f=1} END{exit !f}' /proc/net/tcp6 2>/dev/null && return 0
-            return 1
-        fi
-        if command -v fuser >/dev/null 2>&1; then
-            fuser "${p}/tcp" >/dev/null 2>&1 && return 0 || return 1
-        fi
-        return 1
-    }
+    # 端口探测使用顶部全局 port_busy (与 stop/start 共用, 避免各自维护一份实现).
     # 无论能否探测到端口, 都先固定等 3s: 旧面板收到重启指令后会在 2.5s 关闭监听,
     # 这段等待覆盖其自退窗口. 能探测到端口时再追加轮询确认真实释放.
     sleep 3
@@ -879,13 +683,28 @@ stop() {
         log "proxy stopped"
     fi
     pkill -u "$(id -u)" -f "${PROXY_SRC}" 2>/dev/null || true
-    if [ -f "${DSH_PID}" ]; then
-        kill "$(cat "${DSH_PID}")" 2>/dev/null
+    # dsh 先 SIGTERM 优雅退出 (让会话/存储状态落盘), 最多等 5s 再 SIGKILL;
+    # 直接 -9 会截断写入, 且不保证端口立即释放.
+    local pid="" i=0
+    [ -f "${DSH_PID}" ] && pid="$(cat "${DSH_PID}" 2>/dev/null)"
+    if [ -n "${pid}" ]; then
+        kill "${pid}" 2>/dev/null
+        while kill -0 "${pid}" 2>/dev/null && [ "${i}" -lt 10 ]; do sleep 0.5; i=$((i + 1)); done
+        kill -9 "${pid}" 2>/dev/null || true
         rm -f "${DSH_PID}"
-        log "dsh web stopped"
+        log "dsh web stopped (${i}x0.5s graceful window)"
     fi
-    # 兜底确保释放 28000 端口
-    fuser -k "${DSH_PORT}/tcp" 2>/dev/null || true
+    # 兜底释放端口: 先 TERM 再 KILL, 并轮询确认真正释放
+    if port_busy "${DSH_PORT}"; then
+        fuser -k -TERM "${DSH_PORT}/tcp" 2>/dev/null || true
+        i=0
+        while port_busy "${DSH_PORT}" && [ "${i}" -lt 6 ]; do sleep 0.5; i=$((i + 1)); done
+        if port_busy "${DSH_PORT}"; then
+            log "WARN: port ${DSH_PORT} still busy after TERM, force killing"
+            fuser -k -9 "${DSH_PORT}/tcp" 2>/dev/null || true
+            sleep 1
+        fi
+    fi
     return 0
 }
 
@@ -896,9 +715,22 @@ hot_apply() {
         return 1
     fi
     log "hot-apply: 开始执行原地热安装: ${fpk}"
-    # 临时目录
-    local tmp_dir="/tmp/dsh_hotapply_$$"
-    mkdir -p "${tmp_dir}" || return 1
+    # 临时目录: mktemp 生成不可预测名 (防 /tmp 预置同名目录劫持)
+    local tmp_dir
+    tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/dsh_hotapply.XXXXXX")" || {
+        echo "ERROR: 无法创建临时目录" >&2
+        return 1
+    }
+
+    # 0. 归档安全校验: hot-apply 以 root (sudo) 解包, 含绝对路径 / .. / 符号链接
+    #    的条目可把文件写到 /etc 等任意位置; 本地攻击者若能替换 update 目录里的
+    #    fpk, 就能借此提权. 首次解包前先查条目表, 命中即拒绝.
+    if tar -tzf "${fpk}" 2>/dev/null | grep -qE '(^/|(^|/)\.\./)' \
+        || tar -tvzf "${fpk}" 2>/dev/null | grep -qE '^[lh]'; then
+        echo "ERROR: fpk 归档包含绝对路径/.. 穿越或符号链接条目, 拒绝解包" >&2
+        rm -rf "${tmp_dir}"
+        return 1
+    fi
 
     # 1. 解压 fpk 外层归档提取 app.tgz, cmd, manifest
     if ! tar -zxf "${fpk}" -C "${tmp_dir}" 2>/dev/null; then
@@ -907,15 +739,30 @@ hot_apply() {
         return 1
     fi
 
-    # 2. 停服务: 走应用中心官方生命周期 (fnOS 依据自身记录显示 启用/停用 按钮,
+    # 2. 停服务前先完成产物校验: 校验失败时服务保持运行, 不让应用停在停止态.
+    #    app.tgz 同样以 root 解包到 target, 条目越界/符号链接校验不可省.
+    local target_dir="${APP_DIR}/target"
+    if [ -d "${target_dir}" ] && [ ! -f "${tmp_dir}/app.tgz" ]; then
+        echo "ERROR: fpk 内缺少 app.tgz, 无法覆盖产物 (服务未停止)" >&2
+        rm -rf "${tmp_dir}"
+        return 1
+    fi
+    if [ -f "${tmp_dir}/app.tgz" ] \
+        && { tar -tzf "${tmp_dir}/app.tgz" 2>/dev/null | grep -qE '(^/|(^|/)\.\./)' \
+             || tar -tvzf "${tmp_dir}/app.tgz" 2>/dev/null | grep -qE '^[lh]'; }; then
+        echo "ERROR: app.tgz 含绝对路径/.. 穿越或符号链接条目, 已中止 (服务未停止)" >&2
+        rm -rf "${tmp_dir}"
+        return 1
+    fi
+
+    # 3. 停服务: 走应用中心官方生命周期 (fnOS 依据自身记录显示 启用/停用 按钮,
     #    内部 stop 会让应用中心状态与实际进程脱节 → 热安装后按钮停在"启用").
     #    hot-apply 经 sudo 以 root 运行, 直接调用 appcenter-cli; 失败回退内部 stop.
     if ! appcenter-cli stop dsh 2>/dev/null; then
         stop
     fi
 
-    # 3. 覆盖 target 目录应用产物 (server / ui / config)
-    local target_dir="${APP_DIR}/target"
+    # 4. 覆盖 target 目录应用产物 (server / ui / config)
     if [ -d "${target_dir}" ] && [ -f "${tmp_dir}/app.tgz" ]; then
         log "hot-apply: 覆盖解压 app.tgz 到 ${target_dir} ..."
         tar -zxf "${tmp_dir}/app.tgz" -C "${target_dir}"
@@ -939,7 +786,7 @@ hot_apply() {
         log "hot-apply: WARN 未找到 app.tgz, 跳过产物覆盖"
     fi
 
-    # 4. 同步更新 cmd/ 下的脚本与 manifest
+    # 5. 同步更新 cmd/ 下的脚本与 manifest
     # ⚠️ 本脚本正在运行, 绝不能用 cp 原地覆盖 cmd/main: bash 按文件偏移逐行读取
     # 脚本, 原地改写会让解释器读到错乱内容 (表现为执行中途莫名退出/语法错).
     # 改为先落到同目录临时名, 再用 mv 原子替换目录项 —— 运行中的进程仍持有旧
@@ -950,6 +797,12 @@ hot_apply() {
             local base dest
             base="$(basename "$f")"
             dest="${CMD_DIR}/${base}"
+            # 目标若是符号链接 (本地攻击者可预置), mv 会顺着链接覆盖任意文件 → 跳过
+            if [ -L "${dest}" ]; then
+                log "hot-apply: WARN ${dest} 是符号链接, 跳过替换"
+                continue
+            fi
+            rm -f "${dest}.newtmp" 2>/dev/null || true
             cp -f "$f" "${dest}.newtmp" 2>/dev/null || { log "hot-apply: WARN 复制 ${base} 失败"; continue; }
             chmod 755 "${dest}.newtmp" 2>/dev/null || true
             mv -f "${dest}.newtmp" "${dest}" 2>/dev/null || { rm -f "${dest}.newtmp"; log "hot-apply: WARN 替换 ${base} 失败"; }
@@ -964,7 +817,7 @@ hot_apply() {
     rm -rf "${tmp_dir}"
     log "hot-apply: 产物覆盖完成，重新启动服务 ..."
 
-    # 5. 启动服务: 优先走应用中心官方 start (fnOS 状态同步, 按钮/判活不再脱节);
+    # 6. 启动服务: 优先走应用中心官方 start (fnOS 状态同步, 按钮/判活不再脱节);
     #    appcenter-cli 失败时回退到以 dsh 身份直启 (避免 root 身份残留占用端口).
     local ret=0
     _hot_start() {

@@ -55,6 +55,10 @@ const DATA_DIR = detectDataDir();
 const DSH_HOME = (DATA_DIR ? detectSharedHome(DATA_DIR) : null)
   || process.env.DSH_HOME
   || (DATA_DIR ? path.join(DATA_DIR, "dsh_home") : null);
+// 凭据/运行时配置 (proxy.conf、trusted_hosts.conf、.env) 始终在数据区 dsh_home
+// (@appdata)。注意与 DSH_HOME 区分: 共享布局下 DSH_HOME 是 @appshare 工作区,
+// 凭据不落那里 — 读写的也必须是数据区路径, 勿混用.
+const CRED_DIR = DATA_DIR ? path.join(DATA_DIR, "dsh_home") : null;
 const APP_DIR = process.env.APP_DIR || "/var/apps/dsh";
 const DSH_PORT = process.env.DSH_PORT || "28000";
 const DASH_PORT = process.env.DASH_PORT || "28001";
@@ -199,10 +203,11 @@ function localIps() {
 }
 function trustedHosts() {
   // 内置两条飞牛 FN Connect 域名后缀 (issue #7); 其余来自用户的 trusted_hosts.conf
+  // 凭据类配置在数据区 (CRED_DIR), 共享布局下 DSH_HOME 是 @appshare 工作区.
   const out = new Set(["fnos.net", "5ddd.com"]);
   try {
-    const f = path.join(DSH_HOME, "trusted_hosts.conf");
-    if (fs.existsSync(f))
+    const f = CRED_DIR ? path.join(CRED_DIR, "trusted_hosts.conf") : null;
+    if (f && fs.existsSync(f))
       for (const line of fs.readFileSync(f, "utf8").split("\n")) {
         let h = line.replace(/^https?:\/\//, "").replace(/\/$/, "").trim();
         if (h && !h.startsWith("#")) out.add(h);
@@ -210,15 +215,49 @@ function trustedHosts() {
   } catch {}
   return out;
 }
+// Host 头可能形如 "192.168.1.5:28001" / "[::1]:28001" / "dsh.xxx.fnos.net:80";
+// IPv6 字面量带方括号, 直接 split(":")[0] 会得到 "[" → 误判 403. 先剥方括号.
+function hostNameOf(host) {
+  const h = String(host || "").trim().toLowerCase();
+  if (h.startsWith("[")) {
+    const end = h.indexOf("]");
+    return end > 0 ? h.slice(1, end) : h;
+  }
+  return h.split(":")[0];
+}
 function hostAllowed(host) {
   if (!host) return false;
-  const h = host.split(":")[0].toLowerCase();
+  const h = hostNameOf(host);
   if (localIps().has(h)) return true;
   for (const t of trustedHosts()) {
     if (h === t || h.endsWith("." + t)) return true;
   }
   return false;
 }
+// 跨站写请求围栏 (CSRF): 浏览器对跨站 POST/PUT/DELETE 会自动携带 Origin.
+// 只校验 Host 挡不住恶意网页 — 其请求的 Host 仍是本机 IP, Origin 却是攻击者站点.
+// Origin/Referer 的 host 必须同样通过信任围栏; 两者都缺失 (curl/脚本等非浏览器
+// 客户端) 时放行, 保持兼容. Origin: null (沙箱 iframe / file://) 一律拒绝.
+function originAllowed(req) {
+  const origin = req.headers.origin;
+  if (origin) {
+    if (origin === "null") return false;
+    try { return hostAllowed(new URL(origin).host); } catch { return false; }
+  }
+  const referer = req.headers.referer;
+  if (referer) {
+    try { return hostAllowed(new URL(referer).host); } catch { return false; }
+  }
+  return true;
+}
+// 读 body 的 JSON API 白名单: 要求 application/json (见路由层校验).
+// 跨站表单/简单请求无法携带该 Content-Type (会先触发 CORS 预检, 本服务不发放
+// CORS 许可), 与 Origin 围栏互为第二道闸.
+const JSON_APIS = new Set([
+  "/api/update/download", "/api/update/apply", "/api/update/hot-apply",
+  "/api/update/dir", "/api/update/schedule", "/api/update/delete",
+  "/api/proxy", "/api/plugins/toggle", "/api/plugins/remove", "/api/plugins/add",
+]);
 
 // ---- 工具 ----
 function sh(cmd, args, opts = {}) {
@@ -276,8 +315,9 @@ function humanSize(n) {
 // 面板对 GitHub 的 API 探测与 fpk 下载经 HTTP 代理 CONNECT 隧道转发.
 // 仅代理公网地址; 回环/局域网直连, 不影响健康检查与 NAS 内部通信.
 function readProxyConf() {
+  if (!CRED_DIR) return null;
   try {
-    const f = path.join(DATA_DIR, "dsh_home", "proxy.conf");
+    const f = path.join(CRED_DIR, "proxy.conf");
     const line = fs.readFileSync(f, "utf8").split("\n").find(l => l.startsWith("PROXY="));
     if (line) { const v = line.slice(6).trim(); if (/^https?:\/\/.+/.test(v)) return v; }
   } catch {}
@@ -516,12 +556,21 @@ function apiPlugins() {
     coreBundles: bundles.filter(n => isBaseBundle(n)),
   };
 }
+// 原子写入 (同目录临时文件 + rename): 断电/并发写不会留下截断的 JSON 或配置,
+// 保留原文件权限位 (无显式 mode 时).
+function writeFileAtomic(file, data, mode) {
+  let m = mode;
+  if (m === undefined) { try { m = fs.statSync(file).mode & 0o777; } catch {} }
+  const tmp = `${file}.tmp-${process.pid}`;
+  fs.writeFileSync(tmp, data, m === undefined ? undefined : { mode: m });
+  fs.renameSync(tmp, file);
+}
 function savePlugins(mut) {
   const p = PKG_JSON();
   const pkg = JSON.parse(fs.readFileSync(p, "utf8"));
   pkg.dsh = pkg.dsh || {}; pkg.dsh.profile = pkg.dsh.profile || {};
   pkg.dsh.profile.bundles = mut(pkg.dsh.profile.bundles || [], pkg) || pkg.dsh.profile.bundles;
-  fs.writeFileSync(p, JSON.stringify(pkg, null, 2) + "\n");
+  writeFileAtomic(p, JSON.stringify(pkg, null, 2) + "\n");
 }
 function readBody(req) {
   return new Promise(res => { let d = ""; req.on("data", c => (d += c)); req.on("end", () => { try { res(JSON.parse(d || "{}")); } catch { res({}); } }); });
@@ -921,8 +970,11 @@ async function updateDownload(force = false) {
   try {
     const dir = selectedUpdateDir();
     fs.mkdirSync(dir, { recursive: true });
-    // 清理旧下载
-    for (const f of fs.readdirSync(dir)) if (f.endsWith(".fpk") || f.endsWith(".part") || f.endsWith(".aria2")) fs.unlinkSync(path.join(dir, f));
+    // 清理旧下载: 仅限本应用产物 (dsh-*). 下载目录可能是用户授权的共享目录,
+    // 无条件清空会把用户自己存放的其他 fpk 一并删掉.
+    for (const f of fs.readdirSync(dir))
+      if (f.startsWith("dsh-") && (f.endsWith(".fpk") || f.endsWith(".part") || f.endsWith(".aria2")))
+        fs.unlinkSync(path.join(dir, f));
     dest = path.join(dir, asset.name);
     const size = await downloadToFile(asset.url, dest);
     return { ok: true, file: dest, size, tag: rel.tag_name };
@@ -1001,7 +1053,7 @@ function readAutoUpd() {
 }
 function writeAutoUpd(cfg) {
   if (!AUTO_UPD_CONF) return false;
-  try { fs.writeFileSync(AUTO_UPD_CONF, JSON.stringify(cfg), { mode: 0o600 }); return true; } catch { return false; }
+  try { writeFileAtomic(AUTO_UPD_CONF, JSON.stringify(cfg), 0o600); return true; } catch { return false; }
 }
 let autoUpdRunning = false;
 // 版本号比较 (docs/packaging-fpk.md §1): "0.2.2-rc.5.1" > "0.2.2-rc.5" > "0.2.2-rc.4";
@@ -1072,13 +1124,14 @@ async function autoUpdateTick() {
 setInterval(() => { autoUpdateTick().catch(e => console.error(`[${new Date().toISOString()}] dashboard: auto-update tick ${e.message}`)); }, 60000);
 // 代理设置 (issue #4 / issue #14): 写回 proxy.conf 与 dsh 主进程共用, 同步更新面板自身进程环境与 Git 代理
 function writeProxyConf(value) {
-  const f = path.join(DATA_DIR, "dsh_home", "proxy.conf");
+  if (!CRED_DIR) throw new Error("数据区不可用");
+  const f = path.join(CRED_DIR, "proxy.conf");
   let lines = [];
   try { lines = fs.readFileSync(f, "utf8").split("\n"); } catch {}
   lines = lines.filter(l => !l.startsWith("PROXY="));
   if (value) lines.push("PROXY=" + value);
   fs.mkdirSync(path.dirname(f), { recursive: true });
-  fs.writeFileSync(f, lines.filter((l, i, a) => l !== "" || i < a.length - 1).join("\n").replace(/\n{3,}/g, "\n\n").trim() + "\n", { mode: 0o600 });
+  writeFileAtomic(f, lines.filter((l, i, a) => l !== "" || i < a.length - 1).join("\n").replace(/\n{3,}/g, "\n\n").trim() + "\n", 0o600);
 
   // 同步更新面板当前进程的 process.env 与 Git 全局配置 (issue #14)
   if (value) {
@@ -1950,6 +2003,14 @@ const server = http.createServer(async (req, res) => {
   }
   const u = new URL(req.url, "http://x");
   const send = (code, body, type = "application/json; charset=utf-8") => { res.writeHead(code, { "Content-Type": type }); res.end(body); };
+  // CSRF 围栏: 写操作的 Origin/Referer 必须同 Host 一样通过信任围栏
+  const mutating = req.method !== "GET" && req.method !== "HEAD" && req.method !== "OPTIONS";
+  if (mutating && !originAllowed(req)) {
+    return send(403, JSON.stringify({ ok: false, err: "cross-origin request rejected (Origin/Referer 不在信任围栏内)" }));
+  }
+  if (mutating && JSON_APIS.has(u.pathname) && !/^application\/json\b/i.test(req.headers["content-type"] || "")) {
+    return send(415, JSON.stringify({ ok: false, err: "Content-Type must be application/json" }));
+  }
   try {
     if (u.pathname === "/" && req.method === "GET") return send(200, HTML, "text/html; charset=utf-8");
     if (u.pathname === "/logo.png") {

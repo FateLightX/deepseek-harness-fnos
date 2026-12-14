@@ -177,17 +177,25 @@ class Handler(BaseHTTPRequestHandler):
             # 重写 Host 头为回环地址 (规避 dsh browser-trust fence);
             # Origin/Referer 同步改写 — dsh 的 isTrustedApiRequest 要求 Origin.host
             # 与 Host 一致, 否则经网关的 POST (带 Origin) 会被 fence 403.
+            # 请求体: chunked 由本层解码后再按定长转发 (http.client 不能透传分块编码);
+            # 解码后必须剥掉 Transfer-Encoding, 否则后端会按 chunked 解析定长字节流.
             body = None
-            length = self.headers.get("Content-Length")
-            if length and length.isdigit():
-                body = self.rfile.read(int(length))
-            headers = {k: v for k, v in self.headers.items() if k.lower() not in ("host", "connection")}
+            te = (self.headers.get("Transfer-Encoding") or "").lower()
+            if "chunked" in te:
+                body = self._read_chunked_body()
+            else:
+                length = self.headers.get("Content-Length")
+                if length and length.isdigit():
+                    body = self.rfile.read(int(length))
+            headers = {k: v for k, v in self.headers.items()
+                       if k.lower() not in ("host", "connection", "transfer-encoding")}
             headers["Host"] = f"127.0.0.1:{DSH_PORT}"
             loopback = f"http://127.0.0.1:{DSH_PORT}"
-            for h in ("Origin", "Referer"):
-                v = headers.get(h)
-                if v:
-                    headers[h] = _rebase_origin(v, loopback)
+            # HTTP 头名大小写不敏感: 网关/客户端可能发 origin/referer 小写形态,
+            # 固定大小写查找会漏改 → 后端 Origin/Host mismatch 403.
+            for h in list(headers):
+                if h.lower() in ("origin", "referer"):
+                    headers[h] = _rebase_origin(headers[h], loopback)
             conn.request(self.command, path, body=body, headers=headers)
             resp = conn.getresponse()
             # 转发状态行 + 响应头
@@ -214,13 +222,39 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 pass
 
+    def _read_chunked_body(self):
+        """解码 HTTP/1.1 chunked 请求体 (含 trailer), 返回完整 bytes."""
+        chunks = []
+        while True:
+            line = self.rfile.readline(65537)
+            if not line:
+                break
+            size_token = line.split(b";", 1)[0].strip()
+            try:
+                size = int(size_token, 16)
+            except ValueError:
+                break
+            if size == 0:
+                while True:  # 丢弃 trailer 直到空行
+                    trailer = self.rfile.readline(65537)
+                    if trailer in (b"\r\n", b"\n", b""):
+                        break
+                break
+            chunk = self.rfile.read(size)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            self.rfile.read(2)  # 每块尾部 CRLF
+        return b"".join(chunks)
+
     def _ws_proxy(self, path):
         """WebSocket 升级请求: 原始 socket 直通后端, 不经 http.client.
 
         手工组转发请求 (剥网关前缀, Host 改写回环, Connection/Upgrade 原样保留),
-        透传后端 101 响应后进入双向字节流中继; 非 101 (如 404) 原样转发给客户端.
+        透传后端 101 响应后进入双向字节流中继; 非 101 (如 404) 转发给客户端.
         """
         backend = None
+        code = 502  # 提前初始化: sendall/recv 期间抛异常时, finally 引用 code 不能未绑定
         try:
             backend = socket.create_connection(BACKEND, timeout=30)
             lines = [f"{self.command} {path} HTTP/1.1"]
@@ -235,31 +269,71 @@ class Handler(BaseHTTPRequestHandler):
             lines.append("Connection: Upgrade")
             lines.append(f"Upgrade: {self.headers.get('Upgrade')}")
             backend.sendall(("\r\n".join(lines) + "\r\n\r\n").encode("latin1"))
-            # 读后端响应头 (逐字节兜底, 不多读 body)
+            # 读后端响应头 (逐字节兜底, 不多读 body); 头部有大小上限, 防止异常后端撑爆内存
             buf = b""
             while b"\r\n\r\n" not in buf:
                 chunk = backend.recv(4096)
                 if not chunk:
                     break
                 buf += chunk
+                if len(buf) > 65536:
+                    raise RuntimeError("websocket handshake headers too large (>64KB)")
             head, _, rest = buf.partition(b"\r\n\r\n")
             head_lines = head.split(b"\r\n")
             status_line = head_lines[0].decode("latin1")
             parts = status_line.split(" ", 2)
             code = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 502
-            self.send_response(code, parts[2] if len(parts) > 2 else "")
+            # 解析后端响应头: 过滤 hop-by-hop 与 BaseHTTPRequestHandler 会自动补的
+            # Server/Date (避免重复), Content-Length 单独记录下来补齐 body.
+            resp_headers = []
+            content_length = None
             for h in head_lines[1:]:
                 k, _, v = h.partition(b":")
-                self.send_header(k.decode("latin1").strip(), v.decode("latin1").strip())
-            self.end_headers()
+                name = k.decode("latin1").strip()
+                value = v.decode("latin1").strip()
+                if not name:
+                    continue
+                lname = name.lower()
+                if lname in ("server", "date"):
+                    continue
+                # 101 Switching Protocols 必须保留 Connection: Upgrade / Upgrade
+                # (RFC 6455), 否则客户端判定握手失败; 仅非 101 响应剥 hop-by-hop 头.
+                if code != 101 and lname in ("connection", "keep-alive", "transfer-encoding"):
+                    continue
+                if lname == "content-length":
+                    try:
+                        content_length = int(value)
+                    except ValueError:
+                        content_length = None
+                    continue
+                resp_headers.append((name, value))
+            self.send_response(code, parts[2] if len(parts) > 2 else "")
+            for name, value in resp_headers:
+                self.send_header(name, value)
             if code == 101:
+                self.end_headers()
                 if rest:
                     self.wfile.write(rest)
+                    self.wfile.flush()  # 与随后的原始 socket 中继混写, 确保首帧先发出
                 self.close_connection = True
                 _relay(self.connection, backend)
             else:
-                if rest:
-                    self.wfile.write(rest)
+                # 非 101: 按 Content-Length 补齐 body, 避免只发出头部缓冲里的片段,
+                # 让客户端收到截断的 4xx/5xx 响应
+                body = rest
+                if content_length is not None:
+                    remaining = content_length - len(body)
+                    while remaining > 0:
+                        chunk = backend.recv(min(65536, remaining))
+                        if not chunk:
+                            break
+                        body += chunk
+                        remaining -= len(chunk)
+                    self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                if body:
+                    self.wfile.write(body)
+                    self.wfile.flush()
         except Exception as e:
             try:
                 self.send_response(502)

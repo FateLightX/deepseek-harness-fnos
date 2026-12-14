@@ -47,7 +47,7 @@ fi
 #   dsh.<id>.fnos.net    (https://dsh.<id>.fnos.net/ — FN Connect 应用子域)
 #   fnos.net             (https://fnos.net/<id>)
 if [ -n "${fnos_id:-}" ]; then
-    FN_ID="$(printf '%s' "${fnos_id}" | tr -d '[:space:]' | sed 's#^https\?://##; s#/$##; s#\.fnos\.net$##')"
+    FN_ID="$(printf '%s' "${fnos_id}" | tr -d '[:space:]' | sed -E 's#^https?://##; s#/$##; s#\.fnos\.net$##')"
     if [ -n "${FN_ID}" ]; then
         {
             printf '%s\n' "${FN_ID}.fnos.net"
@@ -66,7 +66,7 @@ fi
 
 # 保存自定义域名 (DDNS) 到 trusted_hosts.conf (追加, 不覆盖 FN ID 生成)
 if [ -n "${custom_domain:-}" ]; then
-    CUSTOM_DOMAIN="$(printf '%s' "${custom_domain}" | tr -d '[:space:]' | sed -e 's#^https\?://##' -e 's#/$##')"
+    CUSTOM_DOMAIN="$(printf '%s' "${custom_domain}" | tr -d '[:space:]' | sed -E -e 's#^https?://##' -e 's#/$##')"
     if [ -n "${CUSTOM_DOMAIN}" ]; then
         touch "${DSH_HOME}/trusted_hosts.conf" 2>/dev/null
         printf '%s\n' "${CUSTOM_DOMAIN}" >> "${DSH_HOME}/trusted_hosts.conf" 2>/dev/null
