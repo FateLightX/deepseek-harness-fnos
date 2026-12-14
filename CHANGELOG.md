@@ -1,5 +1,26 @@
 # CHANGELOG
 
+## 🚀 0.3.0-rc.2 (2026-12-14)
+
+> 升级上游 `@deepseek-ai/dsh` 至 **0.3.0-rc.2**。本版将 Computer Use 从实验插件提升为内置能力，并修复旧 profile 配置兼容与会话面板交互；Node.js 26.15.0 运行时和 fnOS 本地补丁继续保留。
+
+### ✨ 上游主要更新（节选）
+
+- **Computer Use 内置化**：可从插件页的「内置插件配置」开启，不再要求单独安装实验性 bundle。
+- **CUA helper 签名**：经 npm 分发的 Computer Use 辅助程序增加签名校验。
+- **旧 profile 兼容**：修复弃用的 `agents` 配置导致启动失败的问题。
+- **会话面板修复**：修正展开某个活动折叠区时意外展开其他区域的问题。
+- **cua-mcp 模板**：新增官方 `--profile cua-mcp` 启动模板，供外部 agent harness 复用。
+
+完整说明见 [上游 Release](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.2)。
+
+### 🔧 本地适配
+
+- `app/server/package.json` 与 lockfile 对齐精确版本 `@deepseek-ai/dsh@0.3.0-rc.2`；安装 / 升级回调的在线兜底版本同步更新。
+- 依赖树移除 macOS / Windows 专用的 `@deepseek-ai/dsh-cua-bundle`，改为 `@deepseek-ai/dsh-cua-mcp`；避免旧 CUA bundle 在 fnOS Linux 插件图中引入平台不兼容节点。
+- 升级前核对 0.3 Authentication Provider、附件持久化边界、webserver wildcard、Settings 镜像与 `--trusted-host <authority...>` 锚点，rc.2 均保持兼容，无需新增补丁。
+- Node.js 26.15.0、corepack 0.36.0、`libatomic.so.1`、默认工作区迁移、管理面板与 fnOS 信任围栏保持原样。
+
 ## 🚀 0.3.0-rc.1 (2026-12-12)
 
 > 升级上游 `@deepseek-ai/dsh` 至 **0.3.0-rc.1**。这是 0.3 系列首个 RC，包含 Cordis 4、连接器/MCP、代码审阅、会话状态、Web 远程连接与大量插件接口调整。

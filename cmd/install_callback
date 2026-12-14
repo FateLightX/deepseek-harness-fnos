@@ -116,7 +116,7 @@ if [ ! -f "${DSH_OFFLINE}" ]; then
         mkdir -p "${DATA_DIR}/.npm" 2>/dev/null
         export HOME="${DATA_DIR}"
         echo "[$(date '+%F %T')] using node dir: ${NODE_DIR} (jobs=1, heap=512M)" >> "${LOG}"
-        ( cd "${APP_DIR}/server" && npm install @deepseek-ai/dsh@0.3.0-rc.1 >> "${LOG}" 2>&1 )
+        ( cd "${APP_DIR}/server" && npm install @deepseek-ai/dsh@0.3.0-rc.2 >> "${LOG}" 2>&1 )
         echo "[$(date '+%F %T')] online npm install exit=$?" >> "${LOG}"
         if [ ! -f "${DSH_OFFLINE}" ]; then
             echo "[$(date '+%F %T')] ERROR: online install did not produce ${DSH_OFFLINE}" >> "${LOG}"

@@ -13,7 +13,7 @@ on:
           - arm
           - x86
       dsh_version:
-        description: '要安装的 @deepseek-ai/dsh 版本 (例如 ^0.1.1-rc.2; 留空用 package.json 声明)'
+        description: '要安装的 @deepseek-ai/dsh 版本 (例如 0.3.0-rc.2; 留空用 package.json 声明)'
         required: false
         default: ''
       glibc_compat:

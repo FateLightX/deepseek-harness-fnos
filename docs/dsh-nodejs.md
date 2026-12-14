@@ -6,7 +6,7 @@
 
 ## 1. 背景
 
-上游 `@deepseek-ai/dsh@0.3.0-rc.1` 要求 Node.js `^24.22.3 || >=26.13.1`。fnOS 自带的 `nodejs_v24` 当前为 24.15.0，不满足要求。
+上游 `@deepseek-ai/dsh@0.3.0-rc.2` 要求 Node.js `^24.22.3 || >=26.13.1`。fnOS 自带的 `nodejs_v24` 当前为 24.15.0，不满足要求。
 
 本应用因此完整内置：
 
@@ -81,7 +81,7 @@ mkdir -p "${DATA_DIR}/.npm"
 export HOME="${DATA_DIR}"
 
 cd "${APP_DIR}/server"
-npm install @deepseek-ai/dsh@0.3.0-rc.1
+npm install @deepseek-ai/dsh@0.3.0-rc.2
 ```
 
 如果内置 runtime 缺失，安装会失败，不会悄悄回退到 Node 24。

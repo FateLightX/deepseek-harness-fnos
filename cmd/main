@@ -44,8 +44,11 @@ fn_resolve_share() {
         cand="$(printf '%s' "${TRIM_DATA_SHARE_PATHS}" | cut -d: -f1)"
         [ -n "${cand}" ] && SHARE_DIR="${cand}" && return 0
     fi
-    # ② 应用目录 share 软链 (config/resource 声明名 dsh)
-    for cand in "${APP_DIR}/share/${APP_NAME}" "${APP_DIR}/share/data" "${APP_DIR}/share"; do
+    # ② 应用目录 share/shares 软链 (config/resource 声明名 dsh)
+    # fnOS 当前布局使用复数 shares；保留单数路径兼容旧版。
+    for cand in \
+        "${APP_DIR}/shares/${APP_NAME}" "${APP_DIR}/shares/data" "${APP_DIR}/shares" \
+        "${APP_DIR}/share/${APP_NAME}" "${APP_DIR}/share/data" "${APP_DIR}/share"; do
         [ -d "${cand}" ] && SHARE_DIR="${cand}" && return 0
     done
     # ③ 兜底: 按卷推导 @appshare (声明缺失时的容错)
