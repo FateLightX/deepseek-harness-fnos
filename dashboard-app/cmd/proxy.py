@@ -156,6 +156,9 @@ class ProxyHandler(BaseHTTPRequestHandler):
         backend = _load_target()
         path = self.path
         is_gateway = False
+        # 只有经 fnOS 统一网关的 Unix Socket 连接才是可信入口; TCP :28003 直连不是.
+        # 仅凭 URL 前缀判断会被「直连 :28003 + /app/dsh-dashboard/...」绕过围栏.
+        trusted_entry = getattr(self.server, "address_family", None) == socket.AF_UNIX
 
         if path == GATEWAY_PREFIX:
             path = "/"
@@ -171,7 +174,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
             path = "/" + path
 
         if (self.headers.get("Upgrade") or "").lower() == "websocket":
-            return self._ws_proxy(path, backend)
+            return self._ws_proxy(path, backend, trusted_entry)
 
         conn = None
         try:
@@ -185,13 +188,18 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 k: v for k, v in self.headers.items()
                 if k.lower() not in ("host", "connection", "accept-encoding")
             }
-            # 始终将 Host 头重写为目标服务地址, 规避管理面板的 403 信任围栏拦截
-            headers["Host"] = f"{backend[0]}:{backend[1]}"
-            loopback = f"http://{backend[0]}:{backend[1]}"
-            for h in ("Origin", "Referer"):
-                v = headers.get(h)
-                if v:
-                    headers[h] = _rebase_origin(v, loopback)
+            if trusted_entry:
+                # 经 fnOS 统一网关 (Unix Socket): 入口已由 fnOS 鉴权,
+                # 重写 Host/Origin 为回环地址, 否则管理面板的信任围栏会 403.
+                headers["Host"] = f"{backend[0]}:{backend[1]}"
+                loopback = f"http://{backend[0]}:{backend[1]}"
+                for h in list(headers):
+                    if h.lower() in ("origin", "referer"):
+                        headers[h] = _rebase_origin(headers[h], loopback)
+            else:
+                # 直连 TCP :28003: 保留原始 Host/Origin, 让管理面板自己的信任围栏
+                # (hostAllowed + Origin 校验) 生效 — 否则 :28003 会成为绕过围栏的后门.
+                headers["Host"] = self.headers.get("Host") or f"{backend[0]}:{backend[1]}"
 
             conn.request(self.command, path, body=body, headers=headers)
             resp = conn.getresponse()
@@ -224,7 +232,7 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 except Exception:
                     pass
 
-    def _ws_proxy(self, path, backend):
+    def _ws_proxy(self, path, backend, trusted_entry):
         backend_sock = None
         code = 502
         try:
@@ -234,10 +242,14 @@ class ProxyHandler(BaseHTTPRequestHandler):
             for k, v in self.headers.items():
                 if k.lower() in ("host", "connection", "upgrade", "content-length"):
                     continue
-                if k.lower() in ("origin", "referer"):
+                if trusted_entry and k.lower() in ("origin", "referer"):
                     v = _rebase_origin(v, loopback)
                 lines.append(f"{k}: {v}")
-            lines.append(f"Host: {backend[0]}:{backend[1]}")
+            if trusted_entry:
+                lines.append(f"Host: {backend[0]}:{backend[1]}")
+            else:
+                # 直连 TCP: 透传原始 Host, 由面板围栏判定来源
+                lines.append(f"Host: {self.headers.get('Host') or (backend[0] + ':' + str(backend[1]))}")
             lines.append("Connection: Upgrade")
             lines.append(f"Upgrade: {self.headers.get('Upgrade')}")
             backend_sock.sendall(("\r\n".join(lines) + "\r\n\r\n").encode("latin1"))
