@@ -1,5 +1,27 @@
 # CHANGELOG
 
+## 🚀 0.3.0-rc.3 (2026-12-16)
+
+> 升级上游 `@deepseek-ai/dsh` 至 **0.3.0-rc.3**。本版默认启用 Computer Use（CUA），补充投屏虚拟指针预览，并修复 Chat 模式工具隔离与跨平台 CUA 输入/截图问题；同时保留 `0.3.0-rc.2.1` 的全部本地安全加固。
+
+### ✨ 上游主要更新（节选）
+
+- **Computer Use 默认启用**：CUA 插件默认开启，并改进智能体与用户的首次使用引导和提醒；Web 端支持审批超时自动拒绝。
+- **CUA 投屏预览增强**：macOS / Windows 预览显示虚拟指针、移动轨迹与点击位置。
+- **Chat 模式工具隔离**：启用插件时 Chat 模式只保留 Web Search 与 Fetch，不再额外带入非预期工具。
+- **跨平台修复**：macOS 截图过滤虚拟指针/流光提示面板；Windows 在失败或取消后释放已按下的按键与鼠标按钮，并修复 UWP 临时窗口与缩放截图尺寸误报。
+- **依赖升级**：Cordis 4.2.1、cosmokit 1.10.1、Schemastery 3.20.1 及 IM / Loader 等配套包同步更新。
+
+完整说明见 [上游 Release](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.3)。
+
+### 🔧 本地适配与保留
+
+- `app/server/package.json` 与 lockfile 对齐精确版本 `@deepseek-ai/dsh@0.3.0-rc.3`；安装 / 升级回调的在线兜底版本同步更新，构建段按策略清零。
+- 升级前复核 0.3 Authentication Provider、附件持久化边界、webserver wildcard、Settings 镜像与 `--trusted-host <authority...>` 锚点，rc.3 全部保持兼容。
+- CUA 继续以无平台限制的 `dsh-cua-mcp` 分发；上游在 Linux 上通过 `process.platform` 禁用 CUA UI、macOS 与 Windows provider，不会挂载桌面原生实现。
+- 完整保留 `0.3.0-rc.2.1` 的安全加固：管理面板 Origin/Referer 与 JSON Content-Type 围栏、IPv6 Host 解析、凭据目录区分、原子配置写入、网关代理 chunked / WebSocket 101 修复、伴生面板来源校验与 hot-apply 归档安全校验。
+- Node.js 26.15.0、corepack 0.36.0、`libatomic.so.1`、默认工作区迁移与管理面板保持原样。
+
 ## 🚀 0.3.0-rc.2.1 (2026-12-14)
 
 > 上游 `@deepseek-ai/dsh` 仍为 **0.3.0-rc.2**（无新 rc），本版为本地安全修复重发布；版本号按构建段规则递增，避免 fnOS 对同版本 / rc 号静默跳过。
