@@ -2,6 +2,46 @@
 
 > 记录开发/测试迭代的历史更新详情。正式功能点聚合见 `CHANGELOG.md`。
 
+## 0.3.0-rc.3 (2026-12-16)
+
+> 升级上游 `@deepseek-ai/dsh@0.3.0-rc.3`，CUA 默认启用；继承 `0.3.0-rc.2.1` 全部本地安全加固。本机完成依赖、补丁与 web smoke，GitHub Actions 双架构构建成功并发布。
+
+### 本机包级 smoke
+
+| 检查项 | 结果 |
+|--------|------|
+| npm 包版本 | ✅ `@deepseek-ai/dsh@0.3.0-rc.3`，`engines.node = ^24.22.3 || >=26.13.1` |
+| 依赖重点 | ✅ CUA 使用 `dsh-cua-mcp@0.3.0-rc.3`；无 `dsh-cua-bundle`；Cordis `~4.2.1` |
+| runtime compat | ✅ Authentication Provider / attachment / wildcard bind 三个锚点全部命中 |
+| Settings | ✅ `SettingsDescribeMirror` 命中，脚本写 native 标记 |
+| CUA 平台门控 | ✅ `cua.patch.yml` 在非 darwin/win32 上禁用 CUA UI、macOS 与 Windows provider |
+| polyfill | ✅ `dsh-web-frontend/dist/index.html` 注入成功 |
+| dsh web smoke | ✅ Node.js 26.15.0 + 临时 `DSH_HOME`，根页面无 Cookie 返回 200，信任围栏内探测 API 返回 404 |
+| 版本命令 | ✅ `dsh/lib/bin.js --version` → `0.3.0-rc.3` |
+
+### GitHub Actions 双架构构建与 Release
+
+| 架构 | Run | 结果 | Release 资产 |
+|---|---|---|---|
+| x86 | `49768676490` | ✅ success | `dsh-0.3.0-rc.3-x86.fpk` / `dsh-0.3.0-rc.3-iframe-x86.fpk` |
+| ARM | `49768678112` | ✅ success | `dsh-0.3.0-rc.3-arm.fpk` / `dsh-0.3.0-rc.3-iframe-arm.fpk` |
+
+构建提交 `832a6c4`。Release `v0.3.0-rc.3` 另含 `dsh-dashboard-v1.0.2.fpk`，不是 draft / prerelease，且为 latest。
+
+### 发布资产校验
+
+| 资产 | SHA-256 | 校验 |
+|---|---|---|
+| `dsh-0.3.0-rc.3-arm.fpk` | `978ebed5b6656d66a4286fd55a3368f6dc612f3be448dca5d14d3a85ef792d16` | ✅ 下载后与 GitHub digest 一致 |
+| `dsh-0.3.0-rc.3-iframe-arm.fpk` | `54364eebdc18fe2ea88ff25e451f96bf4e04ec1c8bf17cae76a7637743df0cd3` | ✅ 下载后与 GitHub digest 一致 |
+| `dsh-0.3.0-rc.3-iframe-x86.fpk` | `818eae3a92613a09034bd83797602ed60f3df62fb31986f7da34bcf45ef3de12` | ✅ 下载后与 GitHub digest 一致 |
+| `dsh-0.3.0-rc.3-x86.fpk` | `93b30a2f7b1e69473ddb5c31d38054875d166bb0965135d88c6f734a58d88c3e` | ✅ 下载后与 GitHub digest 一致 |
+| `dsh-dashboard-v1.0.2.fpk` | `e58e08a72f29fe9c565ea9cb57b76b3266e8c80020ef6f46384f4620445ba445` | ✅ 下载后与 GitHub digest 一致 |
+
+四个主 fpk 均可正常解出 `app.tgz`，manifest 按架构为 `platform=arm` / `x86`、`install_dep_apps=bunjs`；dsh 均为 `0.3.0-rc.3`，Node runtime 分别为 ARM aarch64 / x86-64 ELF，`libatomic.so.1` 均存在，5 个补丁标记均为 1。`cua.patch.yml` 平台门控存在；管理面板 Origin/JSON 围栏、网关 chunked、hot-apply 归档校验等安全修复均进入产物。
+
+> NAS `10.0.0.5` 当前运行 `fpkVersion=0.3.0-rc.2.1` / `dshPkgVersion=0.3.0-rc.2`，health OK；无免密 SSH，尚未执行 rc.3 真机覆盖安装。
+
 ## 0.3.0-rc.2 (2026-12-14)
 
 > 升级上游 `@deepseek-ai/dsh@0.3.0-rc.2`。本机完成依赖安装、运行时补丁与包内产物核验；GitHub Actions 双架构构建成功并发布到 Release。
