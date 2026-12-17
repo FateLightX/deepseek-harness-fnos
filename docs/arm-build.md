@@ -190,7 +190,7 @@ manylinux_2_28 容器内 glibc = **2.28**, 在此编译 → 产物 GLIBC 要求 
 [GitHub Actions: ubuntu-24.04-arm (免费, 原生 aarch64)]
   ├─ manylinux_2_28_aarch64 容器内
   │    ├─ 装 Node 26 官方 aarch64 二进制 (需 glibc≥2.28, 正好匹配)
-  │    └─ npm install @deepseek-ai/dsh@0.3.0-rc.3 + corepack@0.36.0
+  │    └─ npm install @deepseek-ai/dsh@0.3.0-rc.4 + corepack@0.36.0
   │        → node-pty 用容器内 gcc (glibc 2.28) 编译
   │        → sharp 等用预编译 ARM 二进制
   ├─ readelf 校验所有 .node 的 GLIBC 要求 ≤ 2.28

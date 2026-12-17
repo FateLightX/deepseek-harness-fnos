@@ -88,7 +88,7 @@ curl -s -o /dev/null -w '%{http_code}\n' -m 5 \
 ```bash
 grep '^version' manifest                    # fpk 版本
 grep '"version"' app/server/node_modules/@deepseek-ai/dsh/package.json   # 上游 dsh 版本
-# 二者应一致 (如 0.3.0-rc.3)
+# 二者应一致 (如 0.3.0-rc.4)
 ```
 
 ## 常见坑
@@ -116,6 +116,21 @@ grep -c 'corepack' cmd/main        # 期望 ≥1 (pnpm/yarn shims)
 grep -c 'bunjs' cmd/main           # 期望 ≥1 (bun PATH)
 grep 'install_dep_apps' manifest   # 期望 bunjs
 ```
+
+## 0.3.0-rc.4 同步预检结果（2026-12-18）
+
+> 对 npm `@deepseek-ai/dsh@0.3.0-rc.4` 及其 host / web / CUA 子包逐项核对：
+
+| 检查项 | rc.4 结果 | 处理 |
+|---|---|---|
+| Authentication Provider | `ctx.connection.authentication.register({ authenticate(request) {` 保留 | `cmd/patch_runtime_compat.js` 命中 |
+| 附件持久化 | `ensureDurableDirectory(home, parse(home).root)` 保留 | 统一补丁限制到 `home` 边界 |
+| webserver wildcard | `isWildcardAddress(parsed)` 校验保留 | 统一补丁放行 `0.0.0.0` |
+| Settings host mode | `SettingsDescribeMirror` 保留 | `patch_settings_memory.py` 写 native 标记 |
+| `--trusted-host` | `<authority...>` variadic 参数保留 | `cmd/main` 单 flag 拼所有值 |
+| CUA 平台门控 | `cua.patch.yml` 仍禁用非 darwin/win32 的 CUA UI 与原生 provider | Linux 不加载 macOS / Windows 实现 |
+
+本机构建前复核补丁锚点与依赖版本，完整构建结果见 `test log.md`。
 
 ## 0.3.0-rc.3 同步预检结果（2026-12-16）
 

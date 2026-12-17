@@ -4,7 +4,7 @@
 把 GitHub release notes + README 渲染成飞书卡片, 发到指定群.
 
 用法:
-  python3 release_notify.py --repo FateLightX/deepseek-harness-fnos --tag 0.3.0-rc.3 \\
+  python3 release_notify.py --repo FateLightX/deepseek-harness-fnos --tag 0.3.0-rc.4 \\
       --chat oc_ee1b7f03464e3c4f80772afb958f47cc [--readme]
 
 依赖: requests (或 stdlib urllib). 凭据从 ~/.hermes/.env 读取 FEISHU_APP_ID/SECRET.

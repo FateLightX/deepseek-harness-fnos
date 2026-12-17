@@ -1,5 +1,23 @@
 # CHANGELOG
 
+## 🚀 0.3.0-rc.4 (2026-12-18)
+
+> 升级上游 `@deepseek-ai/dsh` 至 **0.3.0-rc.4**。本版主要提升 Bash 工具参数兼容性，并同步发布版本与依赖；Node.js 26.15.0 运行时、CUA 默认启用及 `0.3.0-rc.2.1` 的安全加固均保留。
+
+### ✨ 上游主要更新（节选）
+
+- **Bash 工具参数兼容**：执行命令时可省略 `description` 参数，直接运行。
+- **版本同步**：上游发布 `0.3.0-rc.4`，各 `@deepseek-ai/dsh-*` 子包及 `dsh-cua-mcp` 对齐。
+
+完整说明见 [上游 Release](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.4)。
+
+### 🔧 本地适配与保留
+
+- `app/server/package.json` 与 lockfile 对齐精确版本 `@deepseek-ai/dsh@0.3.0-rc.4`；安装 / 升级回调的在线兜底版本同步更新。
+- 升级前复核 0.3 Authentication Provider、附件持久化边界、webserver wildcard、Settings 镜像与 `--trusted-host <authority...>` 锚点，rc.4 全部保持兼容。
+- CUA 仍按 Linux 平台门控禁用 macOS / Windows provider；保留管理面板跨站围栏、Gateway chunked / WebSocket 101 修复、热安装归档校验等 `0.3.0-rc.2.1` 安全加固。
+- Node.js 26.15.0、corepack 0.36.0、`libatomic.so.1`、默认工作区迁移与管理面板保持原样。
+
 ## 🚀 0.3.0-rc.3 (2026-12-16)
 
 > 升级上游 `@deepseek-ai/dsh` 至 **0.3.0-rc.3**。本版默认启用 Computer Use（CUA），补充投屏虚拟指针预览，并修复 Chat 模式工具隔离与跨平台 CUA 输入/截图问题；同时保留 `0.3.0-rc.2.1` 的全部本地安全加固。
