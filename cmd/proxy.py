@@ -136,19 +136,22 @@ def _rewrite_html(data: bytes) -> bytes:
             '</script>'
         )
         text = text.replace("<head>", f"<head>{polyfill}", 1)
-    # 注入 <base> 兜底 (相对路径)
-    if text.startswith("<!doctype html") and "<base" not in text:
-        text = text.replace(
-            "<head>",
-            f"<head><base href=\"{GATEWAY_PREFIX}/\">", 1
-        )
-    # 部分插件前端用绝对路径 fetch('/plugins/...') 发请求; 在 /app/dsh 子路径入口下
-    # 浏览器会解析到 fnOS 站点根, 被 nginx 回成 HTML SPA (issue #19). 把这类请求
-    # 补上网关前缀, 经本代理剥前缀后仍命中后端插件路由; 直连 :28000 不受影响.
+    # 统一文档 base 指向网关前缀。上游 0.2.2+ 会在 <head> 后注入 <base href="./">；
+    # 若保留它，裸 /app/dsh（无尾斜杠）会把 ./assets 解析到 /app/assets 而白屏。
+    # 同时兜底上游未注入 <base> 的情况。
+    if text.startswith("<!doctype html"):
+        base_tag = f'<base href="{GATEWAY_PREFIX}/">'
+        if re.search(r"<base\b[^>]*>", text, re.I):
+            text = re.sub(r"<base\b[^>]*>", base_tag, text, count=1, flags=re.I)
+        else:
+            text = text.replace("<head>", f"<head>{base_tag}", 1)
+    # 部分插件前端用绝对路径 fetch('/plugins/...') / fetch('/api/...') 发请求;
+    # 在 /app/dsh 子路径入口下浏览器会解析到 fnOS 站点根 (issue #19). 把这类请求
+    # 补上网关前缀, 经本代理剥前缀后仍命中后端路由; 直连 :28000 不受影响.
     shim = (
         '<script>(function(){var P=' + repr(GATEWAY_PREFIX) + ';'
         'function f(u){if(typeof u!=="string"||u.charAt(0)!=="/"||u.charAt(1)==="/"||u.indexOf(P+"/")===0)return u;'
-        'return u.indexOf("/plugins/")===0?P+u:u;}'
+        'return (u.indexOf("/plugins/")===0||u.indexOf("/api/")===0)?P+u:u;}'
         'var of=window.fetch;window.fetch=function(i,o){return of.call(this,typeof i==="string"?f(i):i,o);};'
         'var xo=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){arguments[1]=f(u);return xo.apply(this,arguments);};'
         '})();</script>'
