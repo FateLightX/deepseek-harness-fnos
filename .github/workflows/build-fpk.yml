@@ -57,12 +57,44 @@ jobs:
 
       - name: (可选) 覆盖 @deepseek-ai/dsh 版本
         if: inputs.dsh_version != ''
+        env:
+          DSH_VERSION: ${{ inputs.dsh_version }}
         run: |
           cd app/server
-          npm pkg set "dependencies.@deepseek-ai/dsh=${{ inputs.dsh_version }}"
+          npm pkg set "dependencies.@deepseek-ai/dsh=${DSH_VERSION}"
+
+      - name: 缓存内置 Node 运行时与 npm 依赖
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/dsh-runtime
+            ~/.cache/dsh-npm
+          key: dsh-build-${{ inputs.arch }}-node26.15.0-${{ hashFiles('app/server/package.json', 'app/server/package-lock.json') }}
+          restore-keys: |
+            dsh-build-${{ inputs.arch }}-node26.15.0-
 
       - name: 准备内置 Node.js 26.15.0 运行时
-        run: bash scripts/prepare-node-runtime.sh "${{ inputs.arch }}" app/server/runtime
+        env:
+          ARCH: ${{ inputs.arch }}
+        run: |
+          mkdir -p "$HOME/.cache/dsh-runtime" "$HOME/.cache/dsh-npm"
+          if [ "$ARCH" = "arm" ]; then
+            NODE_TAR="$HOME/.cache/dsh-runtime/node-v26.15.0-linux-arm64.tar.xz"
+            NODE_URL="https://nodejs.org/dist/v26.15.0/node-v26.15.0-linux-arm64.tar.xz"
+            LIBATOMIC_DEB="$HOME/.cache/dsh-runtime/libatomic1_12.2.0-14+deb12u1_arm64.deb"
+            LIBATOMIC_URL="https://deb.debian.org/debian/pool/main/g/gcc-12/libatomic1_12.2.0-14+deb12u1_arm64.deb"
+          else
+            NODE_TAR="$HOME/.cache/dsh-runtime/node-v26.15.0-linux-x64.tar.xz"
+            NODE_URL="https://nodejs.org/dist/v26.15.0/node-v26.15.0-linux-x64.tar.xz"
+            LIBATOMIC_DEB="$HOME/.cache/dsh-runtime/libatomic1_12.2.0-14+deb12u1_amd64.deb"
+            LIBATOMIC_URL="https://deb.debian.org/debian/pool/main/g/gcc-12/libatomic1_12.2.0-14+deb12u1_amd64.deb"
+          fi
+          [ -s "$NODE_TAR" ] || curl -fsSL --retry 3 --retry-delay 2 -o "$NODE_TAR" "$NODE_URL"
+          [ -s "$LIBATOMIC_DEB" ] || curl -fsSL --retry 3 --retry-delay 2 -o "$LIBATOMIC_DEB" "$LIBATOMIC_URL"
+          echo "NODE_RUNTIME_TARBALL=$NODE_TAR" >> "$GITHUB_ENV"
+          echo "NPM_CACHE_DIR=$HOME/.cache/dsh-npm" >> "$GITHUB_ENV"
+          NODE_RUNTIME_TARBALL="$NODE_TAR" LIBATOMIC_DEB="$LIBATOMIC_DEB" \
+            bash scripts/prepare-node-runtime.sh "$ARCH" app/server/runtime
 
       # ── manifest 必需字段校验 ─────────────────────────────────────────
       # Node.js 26 完整内置于 fpk；fnOS 侧只保留 bunjs 依赖。
@@ -87,7 +119,7 @@ jobs:
         if: inputs.arch == 'arm' && inputs.glibc_compat != 'true'
         run: |
           cd app/server
-          npm install --registry=https://registry.npmjs.org/ --no-audit --no-fund
+          npm install --cache="$NPM_CACHE_DIR" --registry=https://registry.npmjs.org/ --no-audit --no-fund
           # 校验产物
           find node_modules -name "*.node" -type f | head -3 | xargs -I{} file {} 2>/dev/null || true
 
@@ -95,7 +127,7 @@ jobs:
         if: inputs.arch == 'x86'
         run: |
           cd app/server
-          npm install --registry=https://registry.npmjs.org/ --no-audit --no-fund
+          npm install --cache="$NPM_CACHE_DIR" --registry=https://registry.npmjs.org/ --no-audit --no-fund
           find node_modules -name "*.node" -type f | head -3 | xargs -I{} file {} 2>/dev/null || true
 
       # ── 校验 node_modules 里 dsh 二进制存在 ────────────────────────────
@@ -175,6 +207,9 @@ jobs:
           fnpack --help | head -3
 
       # ── 打包 fpk (url + iframe 两个变体) ───────────────────────────────
+      - name: 裁剪非运行时冗余文件 (减包体积与小文件数)
+        run: bash scripts/prune-fpk-bloat.sh app/server
+
       - name: 移除 symlink (fnpack 不支持 symlink)
         run: |
           # node_modules/.bin 下的 symlink 会让 fnpack build 失败，打包前移除
@@ -256,23 +291,23 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ inputs.release_tag }}
+          ARCH: ${{ inputs.arch }}
         run: |
-          VERSION="${TAG#v}"
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
             || gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
                  --title "$TAG" \
                  --generate-notes
           gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber \
-            "dsh-${VERSION}-${{ inputs.arch }}.fpk" \
-            "dsh-${VERSION}-iframe-${{ inputs.arch }}.fpk" \
-            "${{ env.DASH_FPK }}"
+            "$FPK_URL" \
+            "$FPK_IFRAME" \
+            "$DASH_FPK"
           # 门禁: 正式 notes 发布后 body 必须带 Full Changelog (compare 链接) --
           # 历史上手写 notes 覆盖 generate-notes 占位时曾把它丢掉 (全部 release 补过一轮)
           BODY="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body --jq '.body')"
           if ! grep -q "Full Changelog" <<<"$BODY"; then
             echo "WARN: Release $TAG 的 body 缺 Full Changelog 链接 (compare/commits) -- 发布者整理 notes 时请保留" >> "$GITHUB_STEP_SUMMARY"
           fi
-          echo "## 📦 已自动上传 Release 资产 → \`$TAG\` (${{ inputs.arch }} + ${{ env.DASH_NAME }})" >> "$GITHUB_STEP_SUMMARY"
+          echo "## 📦 已自动上传 Release 资产 → \`$TAG\` (${ARCH} + ${DASH_NAME})" >> "$GITHUB_STEP_SUMMARY"
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name'
 
       - name: Summary

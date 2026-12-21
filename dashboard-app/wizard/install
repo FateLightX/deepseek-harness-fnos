@@ -4,7 +4,7 @@
     "items": [
       {
         "type": "text",
-        "field": "target_ip",
+        "field": "wizard_target_ip",
         "label": "目标 IP / 域名",
         "placeholder": "127.0.0.1",
         "initValue": "127.0.0.1",
@@ -12,7 +12,7 @@
       },
       {
         "type": "text",
-        "field": "target_port",
+        "field": "wizard_target_port",
         "label": "目标端口",
         "placeholder": "28001",
         "initValue": "28001",

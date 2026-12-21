@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """注入 crypto.randomUUID polyfill 到 dsh index.html"""
+import re
 import sys
 
 target = sys.argv[1]
@@ -24,7 +25,25 @@ polyfill = (
     "</script>"
 )
 
-html = html.replace('<meta charset="utf-8" />', '<meta charset="utf-8" />\n    ' + polyfill)
+new_html, count = re.subn(
+    r'<meta\s+charset=["\']?utf-8["\']?\s*/?>',
+    lambda m: m.group(0) + "\n    " + polyfill,
+    html,
+    count=1,
+    flags=re.I,
+)
+if count == 0:
+    new_html, count = re.subn(
+        r"<head>",
+        lambda m: m.group(0) + "\n    " + polyfill,
+        html,
+        count=1,
+        flags=re.I,
+    )
+if count == 0 or "crypto.randomUUID" not in new_html:
+    print(f"ERROR: failed to inject crypto.randomUUID polyfill into {target} (no <meta charset=utf-8> or <head> anchor)", file=sys.stderr)
+    sys.exit(1)
+
 with open(target, "w", encoding="utf-8") as f:
-    f.write(html)
+    f.write(new_html)
 print("polyfill injected to", target)

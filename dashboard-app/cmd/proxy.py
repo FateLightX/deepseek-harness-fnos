@@ -11,17 +11,26 @@
   2. 重写 Host 头为目标地址 (127.0.0.1:28001), 顺利通过管理面板的本地信任围栏
   3. 当响应为 HTML 时, 重写内部的绝对 API 与资源引用, 补齐网关前缀
 """
+import gzip
 import http.client
 import os
+import queue
 import re
+import selectors
 import socket
-import struct
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
 LISTEN_PORT = int(os.environ.get("LISTEN_PORT", "28003"))
 GATEWAY_PREFIX = os.environ.get("GATEWAY_PREFIX", "/app/dsh-dashboard")
+# 管理面板含 fpk 下载与最长 5 分钟插件安装, 后端超时放宽到 360s
+BACKEND_TIMEOUT = int(os.environ.get("PROXY_TIMEOUT", "360"))
+_COMPRESSIBLE_PASSTHROUGH_RE = re.compile(
+    r"\.(?:m?js|css|map|wasm|svg|json|png|jpe?g|webp|gif|ico|woff2?|ttf|otf)(?:\?.*)?$",
+    re.I,
+)
 
 
 def _resolve_conf_dir():
@@ -54,26 +63,86 @@ def _resolve_conf_dir():
 
 CONF_DIR = _resolve_conf_dir()
 _CONF_FILE = os.path.join(CONF_DIR, "dashboard.conf")
+_TARGET_CACHE = {"mtime": -1, "val": ("127.0.0.1", 28001)}
+_TARGET_LOCK = threading.Lock()
 
 
 def _load_target():
-    ip, port = "127.0.0.1", 28001
+    """按 dashboard.conf 的 mtime 缓存目标地址, 避免每次请求重读磁盘."""
     try:
-        if os.path.isfile(_CONF_FILE):
-            with open(_CONF_FILE, encoding="utf-8") as f:
-                for line in f:
-                    line = line.strip()
-                    if line.startswith("TARGET_IP="):
-                        v = line.split("=", 1)[1].strip()
-                        if v:
-                            ip = v
-                    elif line.startswith("TARGET_PORT="):
-                        v = line.split("=", 1)[1].strip()
-                        if v.isdigit():
-                            port = int(v)
+        mtime = os.stat(_CONF_FILE).st_mtime_ns
     except OSError:
-        pass
-    return (ip, port)
+        mtime = 0
+    if _TARGET_CACHE["mtime"] == mtime:
+        return _TARGET_CACHE["val"]
+    with _TARGET_LOCK:
+        if _TARGET_CACHE["mtime"] == mtime:
+            return _TARGET_CACHE["val"]
+        ip, port = "127.0.0.1", 28001
+        if mtime:
+            try:
+                with open(_CONF_FILE, encoding="utf-8") as f:
+                    for line in f:
+                        line = line.strip()
+                        if line.startswith("TARGET_IP="):
+                            v = line.split("=", 1)[1].strip()
+                            if v:
+                                ip = v
+                        elif line.startswith("TARGET_PORT="):
+                            v = line.split("=", 1)[1].strip()
+                            if v.isdigit():
+                                port = int(v)
+            except OSError:
+                pass
+        val = (ip, port)
+        _TARGET_CACHE["mtime"] = mtime
+        _TARGET_CACHE["val"] = val
+        return val
+
+
+class _ConnPool:
+    """轻量级后端 HTTP/1.1 Keep-Alive 连接池."""
+
+    def __init__(self, maxsize=24, idle_ttl=30.0):
+        self._pool = queue.LifoQueue(maxsize=maxsize)
+        self._idle_ttl = idle_ttl
+
+    def acquire(self, host, port, timeout):
+        now = time.monotonic()
+        while True:
+            try:
+                conn, ts, target = self._pool.get_nowait()
+            except queue.Empty:
+                return http.client.HTTPConnection(host, port, timeout=timeout), False
+            if target == (host, port) and (now - ts) < self._idle_ttl and conn.sock is not None:
+                conn.timeout = timeout
+                try:
+                    conn.sock.settimeout(timeout)
+                except OSError:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+                    continue
+                return conn, True
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    def release(self, conn, host, port):
+        if conn is None or conn.sock is None:
+            return
+        try:
+            self._pool.put_nowait((conn, time.monotonic(), (host, port)))
+        except queue.Full:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+_POOL = _ConnPool()
 
 
 def _resolve_sock_path():
@@ -110,47 +179,174 @@ def _rewrite_html(data: bytes, prefix: str) -> bytes:
     text = text.replace('href="/favicon', f'href="{prefix}/favicon')
 
     # 注入 <base> 标签以防万一
-    if "<head>" in text and f'<base href="{prefix}/">' not in text:
-        text = text.replace("<head>", f'<head><base href="{prefix}/">', 1)
+    if "<base" not in text.lower():
+        text = re.sub(
+            r"<head>",
+            lambda m: f'{m.group(0)}<base href="{prefix}/">',
+            text,
+            count=1,
+            flags=re.I,
+        )
 
     return text.encode("utf-8")
 
 
 def _relay(sock_a, sock_b):
-    def pump(src, dst):
-        try:
-            while True:
-                data = src.recv(65536)
-                if not data:
-                    break
-                dst.sendall(data)
-        except Exception:
-            pass
-        finally:
-            try:
-                dst.shutdown(socket.SHUT_WR)
-            except Exception:
-                pass
-            try:
-                src.close()
-            except Exception:
-                pass
+    """基于 selectors 的单线程非阻塞双向透传 (每条 WebSocket 仅占 1 个线程, 带 256KB 背压上限)."""
+    MAX_BUF = 256 * 1024
+    sel = selectors.DefaultSelector()
+    peers = {sock_a: sock_b, sock_b: sock_a}
+    pending = {sock_a: bytearray(), sock_b: bytearray()}
+    eof_from = set()
+    shutdown_sent = set()
 
-    t1 = threading.Thread(target=pump, args=(sock_a, sock_b), daemon=True)
-    t2 = threading.Thread(target=pump, args=(sock_b, sock_a), daemon=True)
-    t1.start()
-    t2.start()
-    t1.join()
-    t2.join()
-    for s in (sock_a, sock_b):
+    try:
+        sock_a.setblocking(False)
+        sock_b.setblocking(False)
+        sel.register(sock_a, selectors.EVENT_READ)
+        sel.register(sock_b, selectors.EVENT_READ)
+
+        while True:
+            active = False
+            for s in (sock_a, sock_b):
+                dst = peers[s]
+                events = 0
+                if s not in eof_from and len(pending[dst]) < MAX_BUF:
+                    events |= selectors.EVENT_READ
+                if pending[s]:
+                    events |= selectors.EVENT_WRITE
+                if events:
+                    active = True
+                    try:
+                        sel.modify(s, events)
+                    except KeyError:
+                        sel.register(s, events)
+                else:
+                    try:
+                        sel.unregister(s)
+                    except KeyError:
+                        pass
+            if not active:
+                break
+
+            ready = sel.select(timeout=60.0)
+            if not ready:
+                continue
+            for key, mask in ready:
+                s = key.fileobj
+                dst = peers[s]
+                if mask & selectors.EVENT_READ:
+                    try:
+                        chunk = s.recv(65536)
+                    except BlockingIOError:
+                        chunk = None
+                    except OSError:
+                        return
+                    if chunk == b"":
+                        eof_from.add(s)
+                        if not pending[dst] and dst not in shutdown_sent:
+                            shutdown_sent.add(dst)
+                            try:
+                                dst.shutdown(socket.SHUT_WR)
+                            except OSError:
+                                pass
+                    elif chunk:
+                        pending[dst].extend(chunk)
+                if mask & selectors.EVENT_WRITE and pending[s]:
+                    try:
+                        sent = s.send(pending[s])
+                    except BlockingIOError:
+                        sent = 0
+                    except OSError:
+                        return
+                    if sent > 0:
+                        del pending[s][:sent]
+                    if not pending[s] and dst in eof_from and s not in shutdown_sent:
+                        shutdown_sent.add(s)
+                        try:
+                            s.shutdown(socket.SHUT_WR)
+                        except OSError:
+                            pass
+    except Exception:
+        pass
+    finally:
         try:
-            s.close()
+            sel.close()
         except Exception:
             pass
+        for s in (sock_a, sock_b):
+            try:
+                s.setblocking(True)
+            except Exception:
+                pass
 
 
 class ProxyHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+
+    def _read_exact(self, n: int) -> bytes:
+        buf = bytearray()
+        while len(buf) < n:
+            chunk = self.rfile.read(n - len(buf))
+            if not chunk:
+                break
+            buf.extend(chunk)
+        return bytes(buf)
+
+    def _iter_chunked_body(self):
+        """流式解码 HTTP/1.1 chunked 请求体 (含 trailer)."""
+        while True:
+            line = self.rfile.readline(65537)
+            if not line:
+                break
+            size_token = line.split(b";", 1)[0].strip()
+            try:
+                size = int(size_token, 16)
+            except ValueError:
+                break
+            if size == 0:
+                while True:
+                    trailer = self.rfile.readline(65537)
+                    if trailer in (b"\r\n", b"\n", b""):
+                        break
+                break
+            remaining = size
+            while remaining > 0:
+                chunk = self.rfile.read(min(65536, remaining))
+                if not chunk:
+                    return
+                yield chunk
+                remaining -= len(chunk)
+            self.rfile.readline(65537)
+
+    def _send_backend_request(self, conn, path, headers, body, is_chunked_req, content_length, stream_from_client):
+        conn.putrequest(self.command, path, skip_host=True, skip_accept_encoding=True)
+        for k, v in headers:
+            conn.putheader(k, v)
+        if is_chunked_req:
+            conn.putheader("Transfer-Encoding", "chunked")
+            conn.endheaders()
+            for chunk in self._iter_chunked_body():
+                conn.send(f"{len(chunk):x}\r\n".encode("ascii") + chunk + b"\r\n")
+            conn.send(b"0\r\n\r\n")
+        elif body is not None:
+            conn.putheader("Content-Length", str(len(body)))
+            conn.endheaders()
+            if body:
+                conn.send(body)
+        elif stream_from_client and content_length is not None:
+            conn.putheader("Content-Length", str(content_length))
+            conn.endheaders()
+            remaining = content_length
+            while remaining > 0:
+                chunk = self.rfile.read(min(65536, remaining))
+                if not chunk:
+                    break
+                conn.send(chunk)
+                remaining -= len(chunk)
+        else:
+            conn.endheaders()
+        return conn.getresponse()
 
     def _proxy(self):
         backend = _load_target()
@@ -166,8 +362,8 @@ class ProxyHandler(BaseHTTPRequestHandler):
         elif path.startswith(GATEWAY_PREFIX + "/"):
             path = path[len(GATEWAY_PREFIX):]
             is_gateway = True
-        elif path.startswith(GATEWAY_PREFIX):
-            path = path[len(GATEWAY_PREFIX):] or "/"
+        elif path.startswith(GATEWAY_PREFIX + "?"):
+            path = "/" + path[len(GATEWAY_PREFIX):]
             is_gateway = True
 
         if not path.startswith("/"):
@@ -177,64 +373,131 @@ class ProxyHandler(BaseHTTPRequestHandler):
             return self._ws_proxy(path, backend, trusted_entry)
 
         conn = None
+        reusable = False
         try:
-            conn = http.client.HTTPConnection(backend[0], backend[1], timeout=30)
-            body = None
+            passthrough_encoding = (not is_gateway) or bool(_COMPRESSIBLE_PASSTHROUGH_RE.search(path))
+            te = (self.headers.get("Transfer-Encoding") or "").lower()
+            is_chunked_req = "chunked" in te
             length = self.headers.get("Content-Length")
-            if length and length.isdigit():
-                body = self.rfile.read(int(length))
+            content_length = int(length) if (not is_chunked_req and length and length.isdigit()) else None
 
-            headers = {
-                k: v for k, v in self.headers.items()
-                if k.lower() not in ("host", "connection", "accept-encoding")
-            }
-            if trusted_entry:
-                # 经 fnOS 统一网关 (Unix Socket): 入口已由 fnOS 鉴权,
-                # 重写 Host/Origin 为回环地址, 否则管理面板的信任围栏会 403.
-                headers["Host"] = f"{backend[0]}:{backend[1]}"
-                loopback = f"http://{backend[0]}:{backend[1]}"
-                for h in list(headers):
-                    if h.lower() in ("origin", "referer"):
-                        headers[h] = _rebase_origin(headers[h], loopback)
+            body = None
+            stream_from_client = False
+            if not is_chunked_req and content_length is not None:
+                if content_length <= 65536:
+                    body = self._read_exact(content_length)
+                else:
+                    stream_from_client = True
+
+            loopback = f"http://{backend[0]}:{backend[1]}"
+            host_hdr = f"{backend[0]}:{backend[1]}" if trusted_entry else (self.headers.get("Host") or f"{backend[0]}:{backend[1]}")
+            fwd_headers = [("Host", host_hdr), ("Connection", "keep-alive")]
+            for k, v in self.headers.items():
+                lk = k.lower()
+                if lk in ("host", "connection", "transfer-encoding", "content-length"):
+                    continue
+                if lk == "accept-encoding" and not passthrough_encoding:
+                    continue
+                if trusted_entry and lk in ("origin", "referer"):
+                    v = _rebase_origin(v, loopback)
+                fwd_headers.append((k, v))
+
+            if is_chunked_req or stream_from_client:
+                # 大文件上传 (200~600MB fpk) / chunked 直接用新连接流式透传, 零内存堆积
+                conn = http.client.HTTPConnection(backend[0], backend[1], timeout=BACKEND_TIMEOUT)
+                resp = self._send_backend_request(conn, path, fwd_headers, None, is_chunked_req, content_length, stream_from_client)
             else:
-                # 直连 TCP :28003: 保留原始 Host/Origin, 让管理面板自己的信任围栏
-                # (hostAllowed + Origin 校验) 生效 — 否则 :28003 会成为绕过围栏的后门.
-                headers["Host"] = self.headers.get("Host") or f"{backend[0]}:{backend[1]}"
+                conn, from_pool = _POOL.acquire(backend[0], backend[1], BACKEND_TIMEOUT)
+                try:
+                    resp = self._send_backend_request(conn, path, fwd_headers, body, False, None, False)
+                except (http.client.RemoteDisconnected, BrokenPipeError, ConnectionResetError, http.client.BadStatusLine):
+                    if not from_pool:
+                        raise
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+                    conn = http.client.HTTPConnection(backend[0], backend[1], timeout=BACKEND_TIMEOUT)
+                    resp = self._send_backend_request(conn, path, fwd_headers, body, False, None, False)
 
-            conn.request(self.command, path, body=body, headers=headers)
-            resp = conn.getresponse()
+            ctype = resp.getheader("Content-Type", "").lower()
+            cenc = resp.getheader("Content-Encoding", "").lower()
+            resp_cl = resp.getheader("Content-Length")
+            is_html = "text/html" in ctype and is_gateway and self.command != "HEAD"
+            strip_cenc = is_html and cenc == "gzip"
 
             self.send_response(resp.status)
             for k, v in resp.getheaders():
-                if k.lower() not in ("transfer-encoding", "connection", "content-length"):
-                    self.send_header(k, v)
+                lk = k.lower()
+                if lk in ("transfer-encoding", "connection", "content-length"):
+                    continue
+                if strip_cenc and lk == "content-encoding":
+                    continue
+                self.send_header(k, v)
 
-            data = resp.read()
-            ctype = resp.getheader("Content-Type", "").lower()
-            if "text/html" in ctype and is_gateway:
-                data = _rewrite_html(data, GATEWAY_PREFIX)
-
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
+            if self.command == "HEAD" or resp.status in (204, 304):
+                if resp_cl is not None:
+                    self.send_header("Content-Length", resp_cl)
+                self.end_headers()
+                resp.read()
+                reusable = not resp.will_close
+            elif is_html:
+                raw_html = resp.read()
+                if strip_cenc:
+                    try:
+                        raw_html = gzip.decompress(raw_html)
+                    except Exception:
+                        pass
+                data = _rewrite_html(raw_html, GATEWAY_PREFIX)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                reusable = not resp.will_close
+            elif resp_cl is None:
+                self.send_header("Transfer-Encoding", "chunked")
+                self.end_headers()
+                while True:
+                    chunk = resp.read(65536)
+                    if not chunk:
+                        break
+                    self.wfile.write(f"{len(chunk):x}\r\n".encode("ascii") + chunk + b"\r\n")
+                    self.wfile.flush()
+                self.wfile.write(b"0\r\n\r\n")
+                self.wfile.flush()
+                reusable = not resp.will_close
+            else:
+                self.send_header("Content-Length", resp_cl)
+                self.end_headers()
+                while True:
+                    chunk = resp.read(65536)
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                self.wfile.flush()
+                reusable = not resp.will_close
         except Exception as e:
+            reusable = False
             try:
                 self.send_response(502)
                 self.send_header("Content-Type", "text/plain; charset=utf-8")
+                msg = f"Bad Gateway: {e}".encode("utf-8", errors="replace")
+                self.send_header("Content-Length", str(len(msg)))
                 self.end_headers()
-                self.wfile.write(f"Bad Gateway: {e}".encode("utf-8"))
+                self.wfile.write(msg)
             except Exception:
                 pass
         finally:
             if conn:
-                try:
-                    conn.close()
-                except Exception:
-                    pass
+                if reusable:
+                    _POOL.release(conn, backend[0], backend[1])
+                else:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
 
     def _ws_proxy(self, path, backend, trusted_entry):
         backend_sock = None
-        code = 502
         try:
             backend_sock = socket.create_connection(backend, timeout=30)
             lines = [f"{self.command} {path} HTTP/1.1"]
@@ -260,35 +523,73 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 if not chunk:
                     break
                 buf += chunk
+                if len(buf) > 65536:
+                    raise RuntimeError("websocket handshake headers too large (>64KB)")
             head, _, rest = buf.partition(b"\r\n\r\n")
             head_lines = head.split(b"\r\n")
             status_line = head_lines[0].decode("latin1")
             parts = status_line.split(" ", 2)
             code = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 502
-            self.send_response(code, parts[2] if len(parts) > 2 else "")
+            resp_headers = []
+            content_length = None
             for h in head_lines[1:]:
                 k, _, v = h.partition(b":")
-                self.send_header(k.decode("latin1").strip(), v.decode("latin1").strip())
-            self.end_headers()
+                name = k.decode("latin1").strip()
+                value = v.decode("latin1").strip()
+                if not name:
+                    continue
+                lname = name.lower()
+                if lname in ("server", "date"):
+                    continue
+                if code != 101 and lname in ("connection", "keep-alive", "transfer-encoding"):
+                    continue
+                if lname == "content-length":
+                    try:
+                        content_length = int(value)
+                    except ValueError:
+                        content_length = None
+                    continue
+                resp_headers.append((name, value))
+            self.send_response(code, parts[2] if len(parts) > 2 else "")
+            for name, value in resp_headers:
+                self.send_header(name, value)
 
             if code == 101:
+                self.end_headers()
                 if rest:
                     self.wfile.write(rest)
+                    self.wfile.flush()
+                # 清除握手阶段的 30s 超时, 避免 WebSocket 空闲 30s 被 recv 超时踢断
+                backend_sock.settimeout(None)
                 self.close_connection = True
                 _relay(self.connection, backend_sock)
             else:
-                if rest:
-                    self.wfile.write(rest)
+                body = rest
+                if content_length is not None:
+                    remaining = content_length - len(body)
+                    while remaining > 0:
+                        chunk = backend_sock.recv(min(65536, remaining))
+                        if not chunk:
+                            break
+                        body += chunk
+                        remaining -= len(chunk)
+                    self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                if body:
+                    self.wfile.write(body)
+                    self.wfile.flush()
         except Exception as e:
             try:
                 self.send_response(502)
                 self.send_header("Content-Type", "text/plain; charset=utf-8")
+                msg = f"WebSocket Proxy Error: {e}".encode("utf-8", errors="replace")
+                self.send_header("Content-Length", str(len(msg)))
                 self.end_headers()
-                self.wfile.write(f"WebSocket Proxy Error: {e}".encode("utf-8"))
+                self.wfile.write(msg)
             except Exception:
                 pass
         finally:
-            if backend_sock and code != 101:
+            if backend_sock:
                 try:
                     backend_sock.close()
                 except Exception:
@@ -301,6 +602,9 @@ class ProxyHandler(BaseHTTPRequestHandler):
         self._proxy()
 
     def do_PUT(self):  # noqa: N802
+        self._proxy()
+
+    def do_PATCH(self):  # noqa: N802
         self._proxy()
 
     def do_DELETE(self):  # noqa: N802
@@ -323,7 +627,6 @@ class UnixServer(ThreadingHTTPServer):
 
 def _bind_unix(sock_path):
     """绑定统一网关 socket; 开机阶段目录/文件系统可能尚未就绪, 带退避重试."""
-    import time
     last_err = None
     for attempt in range(4):
         try:

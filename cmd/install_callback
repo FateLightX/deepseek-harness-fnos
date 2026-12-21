@@ -115,11 +115,24 @@ if [ ! -f "${DSH_OFFLINE}" ]; then
         # npm 缓存目录: 部分用户 HOME 不存在 (如 /home/admin), 改到数据区
         mkdir -p "${DATA_DIR}/.npm" 2>/dev/null
         export HOME="${DATA_DIR}"
-        echo "[$(date '+%F %T')] using node dir: ${NODE_DIR} (jobs=1, heap=512M)" >> "${LOG}"
-        ( cd "${APP_DIR}/server" && npm install @deepseek-ai/dsh@0.3.0-rc.4 >> "${LOG}" 2>&1 )
-        echo "[$(date '+%F %T')] online npm install exit=$?" >> "${LOG}"
-        if [ ! -f "${DSH_OFFLINE}" ]; then
-            echo "[$(date '+%F %T')] ERROR: online install did not produce ${DSH_OFFLINE}" >> "${LOG}"
+        ONLINE_SERVER_DIR=""
+        for cand in "${APP_DIR}/target/server" "${APP_DIR}/server"; do
+            [ -d "$cand" ] && ONLINE_SERVER_DIR="$cand" && break
+        done
+        echo "[$(date '+%F %T')] using node dir: ${NODE_DIR}, server dir: ${ONLINE_SERVER_DIR:-missing} (jobs=1, heap=512M)" >> "${LOG}"
+        if [ -n "${ONLINE_SERVER_DIR}" ]; then
+            ( cd "${ONLINE_SERVER_DIR}" && npm install @deepseek-ai/dsh@0.3.0-rc.4 >> "${LOG}" 2>&1 )
+            echo "[$(date '+%F %T')] online npm install exit=$?" >> "${LOG}"
+            for cand in "${APP_DIR}/target/server/node_modules/@deepseek-ai/dsh/lib/bin.js" \
+                        "${APP_DIR}/server/node_modules/@deepseek-ai/dsh/lib/bin.js" \
+                        "${APP_DIR}/node_modules/@deepseek-ai/dsh/lib/bin.js"; do
+                [ -f "$cand" ] && DSH_OFFLINE="$cand" && break
+            done
+            if [ -z "${DSH_OFFLINE}" ]; then
+                echo "[$(date '+%F %T')] ERROR: online install did not produce @deepseek-ai/dsh/lib/bin.js" >> "${LOG}"
+            fi
+        else
+            echo "[$(date '+%F %T')] ERROR: server directory not found under ${APP_DIR}" >> "${LOG}"
         fi
     else
         echo "[$(date '+%F %T')] ERROR: bundled Node.js runtime not found; cannot install dsh online" >> "${LOG}"
@@ -156,12 +169,18 @@ fi
 # 非 loopback (FN Connect 域名) 访问时, dsh 前端默认用 memory 模式读配置导致插件配置空白.
 # patch 脚本将 dsh-client-ui-settings(-models) 的 "isLoopback ? \"host\" : \"memory\"" 改为固定 "host".
 PATCH_SCRIPT="$(dirname "$0")/patch_settings_memory.py"
-if [ -f "${PATCH_SCRIPT}" ]; then
-    echo "[$(date '+%F %T')] applying settings memory->host patch..." >> "${LOG}"
-    python3 "${PATCH_SCRIPT}" >> "${LOG}" 2>&1
+SETTINGS_NM_ROOT=""
+for cand in "${APP_DIR}/target/server/node_modules/@deepseek-ai" \
+            "${APP_DIR}/server/node_modules/@deepseek-ai" \
+            "${APP_DIR}/node_modules/@deepseek-ai"; do
+    [ -d "$cand" ] && SETTINGS_NM_ROOT="$cand" && break
+done
+if [ -f "${PATCH_SCRIPT}" ] && [ -n "${SETTINGS_NM_ROOT}" ]; then
+    echo "[$(date '+%F %T')] applying settings memory->host patch (${SETTINGS_NM_ROOT})..." >> "${LOG}"
+    python3 "${PATCH_SCRIPT}" "${SETTINGS_NM_ROOT}" >> "${LOG}" 2>&1
     echo "[$(date '+%F %T')] settings patch applied (exit=$?)" >> "${LOG}"
 else
-    echo "[$(date '+%F %T')] WARN: patch script not found at ${PATCH_SCRIPT}" >> "${LOG}"
+    echo "[$(date '+%F %T')] WARN: settings patch skipped (script=${PATCH_SCRIPT}, root=${SETTINGS_NM_ROOT:-missing})" >> "${LOG}"
 fi
 
 # ── Web 终端适配: 服务账号登录 shell 修正 (0.1.7 侧边栏终端) ──
@@ -195,13 +214,16 @@ echo "[$(date '+%F %T')] install_callback done" >> "${LOG}"
 
 # === data migration: restore from old app paths if dsh_home is empty ===
 if [ ! -f "${DSH_HOME}/.env" ] || [ ! -d "${DSH_HOME}/profiles" ]; then
+    REAL_DSH_HOME="$(readlink -f "${DSH_HOME}" 2>/dev/null || printf '%s' "${DSH_HOME}")"
     OLD_PATHS="/vol4/@appdata/dsh/dsh_home /vol4/@appdata/deepseek-harness/dsh_home"
     for old in $OLD_PATHS; do
+        [ -d "${old}" ] || continue
+        REAL_OLD="$(readlink -f "${old}" 2>/dev/null || printf '%s' "${old}")"
+        [ "${REAL_OLD}" = "${REAL_DSH_HOME}" ] && continue
         if [ -d "${old}/profiles" ] && [ -f "${old}/.env" ]; then
             echo "[$(date '+%F %T')] migrating data from ${old} to ${DSH_HOME}" >> "${LOG}"
-            cp -a "${old}"/* "${DSH_HOME}/" 2>/dev/null || true
-            cp -a "${old}"/.* "${DSH_HOME}/" 2>/dev/null || true
-            chown -R deepseek-harness:deepseek-harness "${DSH_HOME}" 2>/dev/null || true
+            cp -a "${old}/." "${DSH_HOME}/" 2>/dev/null || true
+            chown -R "${APP_NAME}:${APP_NAME}" "${DSH_HOME}" 2>/dev/null || true
             break
         fi
     done
@@ -219,9 +241,10 @@ if [ -d "${SERVER_DIR}/packages" ] && [ -d "${SERVER_DIR}/node_modules" ]; then
         name=$(grep -o '"name": *"@deepseek-ai/[^"]*"' "${f}" 2>/dev/null | head -1 | sed 's/"name": *"@deepseek-ai\///;s/"//')
         [ -z "${name}" ] && continue
         dir=$(dirname "${f}")
+        rel_dir="${dir#"${SERVER_DIR}"/}"
         target="${NM}/${name}"
         if [ ! -e "${target}" ]; then
-            ln -s "../../${dir}" "${target}" 2>/dev/null
+            ln -s "../../${rel_dir}" "${target}" 2>/dev/null
         fi
     done
     echo "[$(date '+%F %T')] workspace symlinks created: $(ls "${NM}" 2>/dev/null | wc -l)" >> "${LOG}"

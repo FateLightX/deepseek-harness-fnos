@@ -39,6 +39,18 @@ DELIVERY_OLD="/vol1/1000/fnOS App/old_fpk/dsh"
 
 command -v fnpack >/dev/null 2>&1 || { echo "错误: 未找到 fnpack (飞牛打包工具)" >&2; exit 1; }
 
+# fnpack 版本守卫: 1.2.4+ 拒绝预发布版本号 (Invalid version "x.y.z-rc.n"),
+# rc/alpha 打包固定用 1.2.1 (与 CI / build-x86-offline.sh 一致)
+FPACK_VER="$(fnpack --help 2>&1 | grep -oE 'Version [0-9.]+' | awk '{print $2}')"
+if [ -n "${FPACK_VER}" ] && [ "${FPACK_VER}" != "1.2.1" ]; then
+  echo "==> fnpack ${FPACK_VER} 对预发布版本号过严, 切换 1.2.1 (临时, 不动系统)"
+  mkdir -p /tmp/fnpack121
+  curl -fsSL -o /tmp/fnpack121/fnpack "https://static2.fnnas.com/fnpack/fnpack-1.2.1-linux-amd64" \
+    && chmod +x /tmp/fnpack121/fnpack \
+    && export PATH="/tmp/fnpack121:${PATH}" \
+    || { echo "错误: fnpack 1.2.1 下载失败, 预发布版本将无法打包" >&2; exit 1; }
+fi
+
 echo "==> ARM node_modules 归档: ${NM_TAR}"
 echo "==> 构建目录: ${SRC_DIR}"
 
@@ -76,7 +88,20 @@ SKIP_NODE_RUNTIME_EXEC=1 bash scripts/prepare-node-runtime.sh arm app/server/run
 SKIP_RUNTIME_EXEC=1 bash cmd/sync_corepack_runtime.sh app/server
 test -x app/server/runtime/bin/node
 test -f app/server/runtime/lib/node_modules/corepack/dist/corepack.js
+
+echo "==> 应用本地补丁 (runtime compat + crypto polyfill + settings memory->host)..."
 node cmd/patch_runtime_compat.js app/server
+INDEX="app/server/node_modules/@deepseek-ai/dsh-web-frontend/dist/index.html"
+test -f "${INDEX}" || { echo "错误: ${INDEX} 不存在" >&2; exit 1; }
+python3 scripts/inject_crypto_polyfill.py "${INDEX}"
+grep -q "crypto.randomUUID" "${INDEX}" || { echo "错误: polyfill 注入失败" >&2; exit 1; }
+python3 cmd/patch_settings_memory.py app/server/node_modules/@deepseek-ai
+node scripts/verify-inline-js.js cmd/dashboard.js
+
+echo "==> 裁剪非运行时冗余文件 + 移除 node_modules symlink (fnpack 不支持 symlink)..."
+bash scripts/prune-fpk-bloat.sh app/server
+find app/server/node_modules -type l -delete 2>/dev/null || true
+chmod -R a+rX app/server/node_modules/ 2>/dev/null || true
 
 # ---- 3. manifest: platform = arm ----
 echo "==> manifest platform → arm ..."
@@ -124,6 +149,7 @@ build_variant "iframe" "iframe" "-iframe"
 cp "${WORKSPACE_BAK:-/tmp/dsh-ui-config.bak}" app/ui/config
 
 # ---- 5. 打包伴生桌面应用 (dsh-dashboard.fpk) ----
+mkdir -p "${DELIVERY_NEW}" "${DELIVERY_OLD}"
 if [ -d "${SRC_DIR}/dashboard-app" ]; then
   echo "==> 打包伴生应用 dsh-dashboard.fpk ..."
   cd "${SRC_DIR}/dashboard-app"

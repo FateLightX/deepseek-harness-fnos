@@ -356,55 +356,58 @@ import os, re
 p = os.environ["CORDIS_PATCH"]
 port = os.environ["DSH_PORT"]
 lines = open(p, encoding="utf-8").read().splitlines(keepends=True)
-# 定位 `- id: webserver` 块 (缩进 0 的列表项), 到下一个同级 `- ` 为止
+def indent_of(line):
+    return re.match(r'^[ \t]*', line).group(0)
+# 定位 `- id: webserver` 块 (允许行尾注释), 到下一个同级缩进的 `- ` 为止
 start = end = None
 for i, ln in enumerate(lines):
-    if re.match(r'^[ \t]*-[ \t]*id:[ \t]*["\']?webserver["\']?[ \t]*$', ln.rstrip("\r\n")):
+    if re.match(r'^[ \t]*-[ \t]*id:[ \t]*["\']?webserver["\']?[ \t]*(?:#.*)?$', ln.rstrip("\r\n")):
         start = i
+        base_ind = indent_of(ln)
         j = i + 1
-        while j < len(lines) and not re.match(r'^[ \t]*-[ \t]', lines[j]):
+        while j < len(lines):
+            cur = lines[j]
+            if indent_of(cur) == base_ind and re.match(r'^[ \t]*-[ \t]', cur):
+                break
             j += 1
         end = j
         break
 if start is None:
-    raise SystemExit(0)  # 调用方回退整文件写入
+    raise SystemExit(1)  # 通知调用方回退整文件写入
 block = lines[start:end]
-def indent_of(line):
-    return re.match(r'^[ \t]*', line).group(0)
+base_ind = indent_of(block[0])
+cfg_ind = base_ind + "  "
 cfg = next((k for k, ln in enumerate(block)
-            if re.match(r'^[ \t]*config:[ \t]*$', ln)), None)
-if cfg is None:                       # 该块没有 config: → 补一行
-    block.append(indent_of(block[0]) + "  config:\n")
+            if indent_of(ln) == cfg_ind and re.match(r'^[ \t]*config:[ \t]*(?:#.*)?$', ln.rstrip("\r\n"))), None)
+if cfg is None:
+    if block and not block[-1].endswith("\n"):
+        block[-1] += "\n"
+    block.append(cfg_ind + "config:\n")
     cfg = len(block) - 1
-v_ind = indent_of(block[cfg]) + "  "
+v_ind = cfg_ind + "  "
+# 确定 config: 子块范围 (到下一个缩进 <= cfg_ind 的非空非注释行)
+cfg_end = len(block)
+for k in range(cfg + 1, len(block)):
+    stripped = block[k].strip()
+    if stripped and not stripped.startswith("#") and len(indent_of(block[k])) <= len(cfg_ind):
+        cfg_end = k
+        break
 def upsert(key, value):
+    global cfg_end
     # value 原样写入: host 是 YAML 字符串 (自带引号), port 必须是裸数字 —
     # dsh 0.2.0 schema 校验 $.port expected number, 写成 "28000" 会让
     # webserver 插件激活失败 → 整个 web 起不来
-    for k in range(cfg + 1, len(block)):
-        if re.match(r'^[ \t]*' + key + r':[ \t]', block[k]):
-            block[k] = "{} {}: {}\n".format(v_ind, key, value)
+    for k in range(cfg + 1, cfg_end):
+        if indent_of(block[k]) == v_ind and re.match(r'^[ \t]*' + re.escape(key) + r':[ \t]', block[k]):
+            block[k] = "{}{}: {}\n".format(v_ind, key, value)
             return
-    insert_at = len(block)
-    for k in range(cfg + 1, len(block)):
-        if re.match(r'^[ \t]*[\w-]+:[ \t]', block[k]):
-            insert_at = k + 1
-    if insert_at == len(block) and block and not block[-1].endswith("\n"):
-        block[-1] += "\n"
-    block.insert(insert_at, "{} {}: {}\n".format(v_ind, key, value))
+    insert_at = cfg_end
+    if insert_at > 0 and not block[insert_at - 1].endswith("\n"):
+        block[insert_at - 1] += "\n"
+    block.insert(insert_at, "{}{}: {}\n".format(v_ind, key, value))
+    cfg_end += 1
 upsert("host", '"0.0.0.0"')
 upsert("port", port)
-# 归一化 webserver 块缩进 (2/4 空格), 保持文件整洁且与上游生成格式一致
-for k, ln in enumerate(block):
-    m = re.match(r'^([ \t]*)([\w-]+):(.*)$', ln.rstrip("\r\n"))
-    if not m:
-        continue
-    if k == 0:
-        block[k] = "- {}:{}\n".format(m.group(2), m.group(3))
-    elif m.group(2) == "config":
-        block[k] = "  config:{}\n".format(m.group(3))
-    else:
-        block[k] = "    {}:{}\n".format(m.group(2), m.group(3))
 lines[start:end] = block
 open(p, "w", encoding="utf-8").write("".join(lines))
 PATCHYML
@@ -436,15 +439,15 @@ PATCHEOF
     # 把本机所有非回环 IPv4 (局域网/Tailscale 等) 都加入信任, 允许从这些地址直连访问 API.
     # 注意: dsh 的 --trusted-host <authority...> 是 variadic (一个 flag 带多个值),
     # 重复的 --trusted-host flag 会被 commander 后者覆盖, 只保留最后一个. 所以必须用单个
-    # --trusted-host 拼所有值 (空格分隔).
-    TRUSTED_HOST_VALUES=""
-    LAN_IPS="$(ip -4 addr show 2>/dev/null | grep -oE 'inet [0-9.]+' | awk '{print $2}' | grep -v '^127\\.' || true)"
+    # --trusted-host 拼所有值 (使用数组传参, 避免未加引号展开引发 globbing 或选项注入).
+    local -a TRUSTED_HOSTS=()
+    LAN_IPS="$(ip -4 addr show 2>/dev/null | grep -oE 'inet [0-9.]+' | awk '{print $2}' | grep -v '^127\.' || true)"
     for ip in ${LAN_IPS}; do
-        TRUSTED_HOST_VALUES="${TRUSTED_HOST_VALUES} ${ip}"
+        TRUSTED_HOSTS+=("${ip}")
     done
     # 内置默认 trusted-host: fnos.net / 5ddd.com (飞牛两条 FN Connect 域名后缀, issue #7)
     # + 本机非回环 IP. 两者都后缀匹配生效, 无需用户手动填。
-    TRUSTED_HOST_VALUES="${TRUSTED_HOST_VALUES} fnos.net 5ddd.com"
+    TRUSTED_HOSTS+=("fnos.net" "5ddd.com")
     # 读取用户配置的 FN Connect 域名 (FN ID), 每行一个, 追加.
     # 配置在 ${DSH_HOME}/trusted_hosts.conf, 与 proxy.conf 机制一致; # 开头为注释.
     # 自动清理: 去掉 http(s):// 前缀与结尾 /, 否则非法条目会让整个 trustedHosts 加载失败 → 全 403.
@@ -453,13 +456,18 @@ PATCHEOF
             host="$(printf '%s' "${raw_host}" | sed -E -e 's#^https?://##' -e 's#/$##' -e 's/[[:space:]]//g')"
             [ -z "${host}" ] && continue
             case "${host}" in \#*) continue;; esac
-            TRUSTED_HOST_VALUES="${TRUSTED_HOST_VALUES} ${host}"
+            # 仅接受合法 host/authority 字符, 拒绝 - 开头 (选项注入) 或通配符
+            if [[ "${host}" =~ ^[A-Za-z0-9.\[\]:_-]+$ ]] && [[ "${host}" != -* ]]; then
+                TRUSTED_HOSTS+=("${host}")
+            else
+                log "WARN: ignored invalid trusted_hosts.conf entry: ${host}"
+            fi
         done < "${DSH_HOME}/trusted_hosts.conf"
     fi
-    TRUSTED_HOST_VALUES="$(printf '%s' "${TRUSTED_HOST_VALUES}" | tr -s ' ' | sed 's/^ *//;s/ *$//')"
     # 兜底: 若未探测到, 至少信任回环
-    [ -z "${TRUSTED_HOST_VALUES}" ] && TRUSTED_HOST_VALUES="127.0.0.1"
-    TRUSTED_HOST_ARGS="--trusted-host ${TRUSTED_HOST_VALUES}"
+    [ "${#TRUSTED_HOSTS[@]}" -eq 0 ] && TRUSTED_HOSTS=("127.0.0.1")
+    local -a TRUSTED_HOST_ARGS=(--trusted-host "${TRUSTED_HOSTS[@]}")
+    local TRUSTED_HOST_VALUES="${TRUSTED_HOSTS[*]}"
     COREPACK_SYNC="${CMD_DIR}/sync_corepack_runtime.sh"
     if [ -f "${COREPACK_SYNC}" ]; then
         if corepack_out="$(bash "${COREPACK_SYNC}" "${APP_DIR}" 2>&1)"; then
@@ -470,13 +478,42 @@ PATCHEOF
     fi
     # 0.3 起上游把浏览器鉴权拆成 Connection Authentication Provider；统一脚本同时适配
     # 新 Provider、旧版 isAuthenticated、附件持久化和 webserver wildcard 校验。
+    # 版本哨兵优化: 记录补丁脚本与目标文件的 mtime+size, 未变化时跳过 Node 冷启动 (升级/热更新自动失效).
     COMPAT_SCRIPT="${CMD_DIR}/patch_runtime_compat.js"
     if [ -f "${COMPAT_SCRIPT}" ] && [ -x "${NODE_BIN}" ]; then
-        compat_out="$("${NODE_BIN}" "${COMPAT_SCRIPT}" "${APP_DIR}" 2>&1)" || {
-            log "runtime-compat patch FAILED: ${compat_out:-no output}"
-            return 1
-        }
-        log "runtime-compat patch: $(printf '%s' "${compat_out}" | tr '\n' ';')"
+        local compat_sig_file="${DATA_DIR}/.runtime-compat.sig"
+        local compat_nm="" compat_cur_sig="" compat_old_sig=""
+        for cand in "${APP_DIR}/target/server/node_modules/@deepseek-ai" \
+                    "${APP_DIR}/server/node_modules/@deepseek-ai"; do
+            [ -d "${cand}" ] && compat_nm="${cand}" && break
+        done
+        if [ -n "${compat_nm}" ]; then
+            compat_cur_sig="$(stat -c '%n:%Y:%s' \
+                "${COMPAT_SCRIPT}" \
+                "${compat_nm}/dsh-host-authentication-token/lib/index.js" \
+                "${compat_nm}/dsh-client-connection/lib/index.js" \
+                "${compat_nm}/dsh-attachment-local/lib/index.js" \
+                "${compat_nm}/dsh-host-webserver/lib/index.js" 2>/dev/null | tr '\n' '|')"
+            [ -f "${compat_sig_file}" ] && compat_old_sig="$(cat "${compat_sig_file}" 2>/dev/null || true)"
+        fi
+        if [ -n "${compat_cur_sig}" ] && [ "${compat_cur_sig}" = "${compat_old_sig}" ]; then
+            log "runtime-compat patch: cached (sentinel hit, skipped node startup)"
+        else
+            compat_out="$("${NODE_BIN}" "${COMPAT_SCRIPT}" "${APP_DIR}" 2>&1)" || {
+                log "runtime-compat patch FAILED: ${compat_out:-no output}"
+                return 1
+            }
+            log "runtime-compat patch: $(printf '%s' "${compat_out}" | tr '\n' ';')"
+            if [ -n "${compat_nm}" ]; then
+                # 补丁写入后重算签名再落盘, 保证下次启动与落盘文件状态精确一致
+                stat -c '%n:%Y:%s' \
+                    "${COMPAT_SCRIPT}" \
+                    "${compat_nm}/dsh-host-authentication-token/lib/index.js" \
+                    "${compat_nm}/dsh-client-connection/lib/index.js" \
+                    "${compat_nm}/dsh-attachment-local/lib/index.js" \
+                    "${compat_nm}/dsh-host-webserver/lib/index.js" 2>/dev/null | tr '\n' '|' > "${compat_sig_file}" 2>/dev/null || true
+            fi
+        fi
     else
         log "runtime-compat patch: script or node missing — 旧版内联补丁已移除, 请重装/热更新 fpk 以恢复 ${COMPAT_SCRIPT}"
     fi
@@ -524,7 +561,14 @@ PATCHEOF
                 break
             fi
         done
-        log "dsh self-hosting node via: ${NODE_BIN} ($("${NODE_BIN}" --version 2>/dev/null || echo unknown))"
+        local node_ver_file="$(dirname "${NODE_BIN_DIR}")/VERSION"
+        local node_ver=""
+        if [ -r "${node_ver_file}" ]; then
+            node_ver="$(head -n 1 "${node_ver_file}" 2>/dev/null || true)"
+        else
+            node_ver="$("${NODE_BIN}" --version 2>/dev/null || echo unknown)"
+        fi
+        log "dsh self-hosting node via: ${NODE_BIN} (${node_ver:-unknown})"
     fi
     # issue #3 备注 (2026-10-01 真机核查, 0.2.0-rc.2): 曾在此尝试放宽
     # dsh-host-webserver 的「插件 prefix 路由」信任门, 但该文件的 trust 判定
@@ -532,11 +576,12 @@ PATCHEOF
     # requestRejection → 403, 空响应体 400 来自 webserver 对 handler 异常的
     # 兜底 catch). 无可放宽的门, 补丁已移除; #3 需拿到可复现的插件路由现场
     # (哪个插件、哪个 URL、回环 vs 非回环的状态码) 再定位.
-    HOME="${HOME_DIR}" DSH_HOME="${HOME_DIR}" nohup "${DSH_BIN}" ${DSH_ARGS:-} web --port "${DSH_PORT}" --no-open ${TRUSTED_HOST_ARGS} \
+    local -a DSH_CMD=("${DSH_BIN}")
+    [ -n "${DSH_ARGS:-}" ] && DSH_CMD+=("${DSH_ARGS}")
+    HOME="${HOME_DIR}" DSH_HOME="${HOME_DIR}" nohup "${DSH_CMD[@]}" web --port "${DSH_PORT}" --no-open "${TRUSTED_HOST_ARGS[@]}" \
         >> "${DSH_LOG}" 2>&1 &
     echo $! > "${DSH_PID}"
     log "dsh web started (pid $(cat "${DSH_PID}")) :0.0.0.0:${DSH_PORT} (patch: host 0.0.0.0) trusted-host:${TRUSTED_HOST_VALUES}"
-    sleep 3
     # 落盘带 token 的访问 URL (参考/应急): 启动日志形如
     #   dsh web: http://127.0.0.1:28000/?token=… (LAN: http://192.168.x.x:28000/?token=…)
     # 浏览器鉴权已被 fpk patch 关闭(信任围栏兜底), 平时无需此文件; dsh 重启后 token 会变,
@@ -563,7 +608,11 @@ start_proxy() {
       nohup "${PY}" "${PROXY_SRC}" >> "${PROXY_LOG}" 2>&1 &
     echo $! > "${PROXY_PID}"
     log "proxy started (pid $(cat "${PROXY_PID}")) ${SOCK_PATH} -> 127.0.0.1:${DSH_PORT}"
-    sleep 1
+    # 短步长轮询等待 app.sock 就绪 (替代固定 sleep 1)
+    local pw=0
+    while [ ! -S "${SOCK_PATH}" ] && [ "${pw}" -lt 15 ]; do
+        sleep 0.1; pw=$((pw + 1))
+    done
 }
 
 # 启动独立管理面板 (dashboard.js, 端口 28001): 状态/日志/插件管理/版本检查
@@ -606,21 +655,20 @@ restart_dashboard() {
     # 兜底: pid 文件缺失/陈旧时按命令行特征清理残留面板进程 (仅限本应用路径)
     pkill -f "${CMD_DIR}/dashboard.js" 2>/dev/null || true
     rm -f "${DASH_PID}" 2>/dev/null
-    # 等面板端口真正释放再拉起. 旧进程可能正在优雅退出 (面板自身有自退兜底),
-    # 提前 bind 会 EADDRINUSE → 新进程直接死掉.
-    # 端口探测使用顶部全局 port_busy (与 stop/start 共用, 避免各自维护一份实现).
-    # 无论能否探测到端口, 都先固定等 3s: 旧面板收到重启指令后会在 2.5s 关闭监听,
-    # 这段等待覆盖其自退窗口. 能探测到端口时再追加轮询确认真实释放.
-    sleep 3
+    # 等面板端口真正释放再拉起. 优先用 port_busy 短步长轮询 (Linux /proc/net/tcp 精确判定),
+    # 仅在既无 /proc/net/tcp 又无 fuser 时固定等待 2.5s 覆盖旧面板自退窗口.
+    if [ ! -r /proc/net/tcp ] && ! command -v fuser >/dev/null 2>&1; then
+        sleep 2.5
+    fi
     local w=0
-    while [ "${w}" -lt 16 ]; do
+    while [ "${w}" -lt 35 ]; do
         port_busy "${DASH_PORT}" || break
         # 超过 4s 仍未释放 → 强制杀掉端口占用者
-        if [ "${w}" -ge 8 ] && command -v fuser >/dev/null 2>&1; then
+        if [ "${w}" -ge 20 ] && command -v fuser >/dev/null 2>&1; then
             log "dashboard: 端口 ${DASH_PORT} 仍被占用, 强制释放"
             fuser -k "${DASH_PORT}/tcp" 2>/dev/null || true
         fi
-        sleep 0.5; w=$((w + 1))
+        sleep 0.2; w=$((w + 1))
     done
     if port_busy "${DASH_PORT}"; then
         log "dashboard: 端口 ${DASH_PORT} 等待超时, 仍尝试启动"
@@ -637,16 +685,16 @@ restart_dashboard() {
     else
         start_dashboard
     fi
-    # 启动确认: 等面板写出 pid 且进程存活 (面板起来后自行落 pid, 比 $! 更可信)
+    # 启动确认: 等面板写出 pid 且进程存活 (0.2s 短步长轮询)
     local j=0
-    while [ "${j}" -lt 20 ]; do
+    while [ "${j}" -lt 40 ]; do
         local np
         np="$(cat "${DASH_PID}" 2>/dev/null)"
         if [ -n "${np}" ] && kill -0 "${np}" 2>/dev/null; then
             echo "dashboard: restarted (pid ${np})"
             return 0
         fi
-        sleep 0.5; j=$((j + 1))
+        sleep 0.2; j=$((j + 1))
     done
     echo "dashboard: FAILED to restart (pid 未存活, 详见 ${DASH_LOG})" >&2
     return 1
@@ -661,13 +709,26 @@ start() {
         [ -e "${pf}" ] && [ ! -w "${pf}" ] && rm -f "${pf}" 2>/dev/null || true
     done
     find_dsh_bin
-    start_dsh
+    start_dsh || return 1
     start_proxy
     start_dashboard
-    # 健康检查
-    sleep 2
-    if [ -f "${DSH_PID}" ] && kill -0 "$(cat "${DSH_PID}")" 2>/dev/null; then
-        log "dsh health OK"
+    # 健康检查: 短步长轮询端口就绪与进程存活 (替代固定 sleep 3 + sleep 2, 提前就绪即立刻返回)
+    local dsh_pid="" hw=0
+    [ -f "${DSH_PID}" ] && dsh_pid="$(cat "${DSH_PID}" 2>/dev/null || true)"
+    while [ "${hw}" -lt 25 ]; do
+        if [ -z "${dsh_pid}" ] || ! kill -0 "${dsh_pid}" 2>/dev/null; then
+            log "dsh failed to start (process exited early, check ${DSH_LOG})"
+            return 1
+        fi
+        if port_busy "${DSH_PORT}"; then
+            log "dsh health OK (listening in ${hw}x0.2s)"
+            return 0
+        fi
+        sleep 0.2; hw=$((hw + 1))
+    done
+    # 5s 内进程仍在运行 (如 ARM 设备冷启动较慢): 进程存活即放行, 后台继续监听
+    if [ -n "${dsh_pid}" ] && kill -0 "${dsh_pid}" 2>/dev/null; then
+        log "dsh health OK (pid ${dsh_pid} alive)"
         return 0
     else
         log "dsh failed to start (check ${DSH_LOG})"
@@ -708,12 +769,93 @@ stop() {
     return 0
 }
 
-hot_apply() {
-    local fpk="${1:-}"
-    if [ -z "${fpk}" ] || [ ! -f "${fpk}" ]; then
-        echo "ERROR: fpk 文件不存在: ${fpk}" >&2
+# 校验 tar.gz 归档安全性: 先写入临时列表文件再 grep, 免疫 pipefail 下 grep -q
+# 提前关闭管道触发上游 tar SIGPIPE(141) 导致 if 误判为 false 的安全绕过.
+_verify_tar_archive() {
+    local arc="$1" label="$2" work_dir="$3"
+    local vlist="${work_dir}/tar_v.list"
+    local nlist="${work_dir}/tar_n.list"
+    if ! tar -tvzf "${arc}" > "${vlist}" 2>/dev/null; then
+        echo "ERROR: ${label} 归档损坏或不是合法 gzip 归档, 拒绝解包" >&2
         return 1
     fi
+    if [ ! -s "${vlist}" ]; then
+        echo "ERROR: ${label} 归档为空, 拒绝解包" >&2
+        return 1
+    fi
+    # 拒绝符号链接(l)、硬链接(h)、设备节点(b/c)、FIFO(p)
+    if grep -qE '^[lhbcp]' "${vlist}"; then
+        echo "ERROR: ${label} 归档包含符号链接/硬链接或特殊设备条目, 拒绝解包" >&2
+        return 1
+    fi
+    if ! tar -tzf "${arc}" > "${nlist}" 2>/dev/null; then
+        echo "ERROR: 无法读取 ${label} 路径列表, 拒绝解包" >&2
+        return 1
+    fi
+    # 拒绝绝对路径及任意位置的 .. 路径段 (含末尾 /..)
+    if grep -qE '(^/|(^|/)\.\.(/|$))' "${nlist}"; then
+        echo "ERROR: ${label} 归档包含绝对路径或 .. 路径穿越条目, 拒绝解包" >&2
+        return 1
+    fi
+    rm -f "${vlist}" "${nlist}" 2>/dev/null || true
+    return 0
+}
+
+hot_apply() {
+    local fpk="${1:-}"
+    if [ -z "${fpk}" ]; then
+        echo "ERROR: 缺少 fpk 文件路径" >&2
+        return 1
+    fi
+    # 拒绝含 .. 路径段、非 .fpk 后缀或符号链接 (防 sudoers 通配符 * 路径穿越)
+    case "${fpk}" in
+        *../*|*/..|..)
+            echo "ERROR: 拒绝含 .. 的路径: ${fpk}" >&2
+            return 1
+            ;;
+        *.fpk|*.FPK) ;;
+        *)
+            echo "ERROR: 仅支持 .fpk 文件: ${fpk}" >&2
+            return 1
+            ;;
+    esac
+    if [ -L "${fpk}" ] || [ ! -f "${fpk}" ]; then
+        echo "ERROR: fpk 文件不存在或为符号链接: ${fpk}" >&2
+        return 1
+    fi
+    local real_fpk
+    real_fpk="$(realpath -e "${fpk}" 2>/dev/null || true)"
+    if [ -z "${real_fpk}" ] || [ ! -f "${real_fpk}" ]; then
+        echo "ERROR: 无法解析 fpk 真实路径: ${fpk}" >&2
+        return 1
+    fi
+    # 当经由 dsh 服务账号通过 sudoers 调用时, 强制校验真实路径位于允许的更新目录内,
+    # 防止利用 sudoers 通配符 * 跨目录指向 /tmp 等不受信任位置.
+    if [ "${SUDO_USER:-}" = "${APP_NAME}" ]; then
+        local allowed_hit=0 cand_dir real_dir
+        local -a allowed_dirs=("${DSH_HOME}/update")
+        [ -n "${WORK_HOME}" ] && allowed_dirs+=("${WORK_HOME}/update")
+        if [ -f "${DATA_DIR}/update-dir.conf" ]; then
+            cand_dir="$(head -n 1 "${DATA_DIR}/update-dir.conf" 2>/dev/null | tr -d '\r\n')"
+            [ -n "${cand_dir}" ] && allowed_dirs+=("${cand_dir}")
+        fi
+        for cand_dir in "${allowed_dirs[@]}"; do
+            real_dir="$(realpath -e "${cand_dir}" 2>/dev/null || true)"
+            [ -n "${real_dir}" ] || continue
+            case "${real_fpk}" in
+                "${real_dir}"/*)
+                    allowed_hit=1
+                    break
+                    ;;
+            esac
+        done
+        if [ "${allowed_hit}" -ne 1 ]; then
+            echo "ERROR: fpk 真实路径不在允许的更新目录内: ${real_fpk}" >&2
+            return 1
+        fi
+    fi
+    fpk="${real_fpk}"
+
     log "hot-apply: 开始执行原地热安装: ${fpk}"
     # 临时目录: mktemp 生成不可预测名 (防 /tmp 预置同名目录劫持)
     local tmp_dir
@@ -723,17 +865,14 @@ hot_apply() {
     }
 
     # 0. 归档安全校验: hot-apply 以 root (sudo) 解包, 含绝对路径 / .. / 符号链接
-    #    的条目可把文件写到 /etc 等任意位置; 本地攻击者若能替换 update 目录里的
-    #    fpk, 就能借此提权. 首次解包前先查条目表, 命中即拒绝.
-    if tar -tzf "${fpk}" 2>/dev/null | grep -qE '(^/|(^|/)\.\./)' \
-        || tar -tvzf "${fpk}" 2>/dev/null | grep -qE '^[lh]'; then
-        echo "ERROR: fpk 归档包含绝对路径/.. 穿越或符号链接条目, 拒绝解包" >&2
+    #    的条目可把文件写到 /etc 等任意位置; 首次解包前先完整校验条目表, 命中即拒绝.
+    if ! _verify_tar_archive "${fpk}" "fpk" "${tmp_dir}"; then
         rm -rf "${tmp_dir}"
         return 1
     fi
 
     # 1. 解压 fpk 外层归档提取 app.tgz, cmd, manifest
-    if ! tar -zxf "${fpk}" -C "${tmp_dir}" 2>/dev/null; then
+    if ! tar -zxf "${fpk}" --no-same-owner -C "${tmp_dir}" 2>/dev/null; then
         echo "ERROR: 解包 fpk 失败" >&2
         rm -rf "${tmp_dir}"
         return 1
@@ -747,10 +886,8 @@ hot_apply() {
         rm -rf "${tmp_dir}"
         return 1
     fi
-    if [ -f "${tmp_dir}/app.tgz" ] \
-        && { tar -tzf "${tmp_dir}/app.tgz" 2>/dev/null | grep -qE '(^/|(^|/)\.\./)' \
-             || tar -tvzf "${tmp_dir}/app.tgz" 2>/dev/null | grep -qE '^[lh]'; }; then
-        echo "ERROR: app.tgz 含绝对路径/.. 穿越或符号链接条目, 已中止 (服务未停止)" >&2
+    if [ -f "${tmp_dir}/app.tgz" ] && ! _verify_tar_archive "${tmp_dir}/app.tgz" "app.tgz" "${tmp_dir}"; then
+        echo "ERROR: app.tgz 校验未通过, 已中止 (服务未停止)" >&2
         rm -rf "${tmp_dir}"
         return 1
     fi
@@ -763,9 +900,30 @@ hot_apply() {
     fi
 
     # 4. 覆盖 target 目录应用产物 (server / ui / config)
+    #    先在同卷暂存目录完整解压并校验退出码, 再逐顶层项替换 (不残留旧版废弃文件, 不碰 app.sock).
     if [ -d "${target_dir}" ] && [ -f "${tmp_dir}/app.tgz" ]; then
         log "hot-apply: 覆盖解压 app.tgz 到 ${target_dir} ..."
-        tar -zxf "${tmp_dir}/app.tgz" -C "${target_dir}"
+        local real_target stage_dir old_dir entry base
+        real_target="$(readlink -f "${target_dir}" 2>/dev/null || printf '%s' "${target_dir}")"
+        stage_dir="${real_target}/.hotapply_stage.$$"
+        old_dir="${real_target}/.hotapply_old.$$"
+        rm -rf "${stage_dir}" "${old_dir}" 2>/dev/null || true
+        mkdir -p "${stage_dir}" "${old_dir}"
+        if ! tar -zxf "${tmp_dir}/app.tgz" --no-same-owner -C "${stage_dir}"; then
+            rm -rf "${stage_dir}" "${old_dir}" "${tmp_dir}"
+            log "hot-apply: ERROR 解压 app.tgz 失败 (原产物未改动)"
+            echo "ERROR: 解压 app.tgz 失败" >&2
+            return 1
+        fi
+        for entry in "${stage_dir}"/* "${stage_dir}"/.[!.]*; do
+            [ -e "${entry}" ] || continue
+            base="$(basename "${entry}")"
+            if [ -e "${real_target}/${base}" ] || [ -L "${real_target}/${base}" ]; then
+                mv "${real_target}/${base}" "${old_dir}/${base}" 2>/dev/null || rm -rf "${real_target}/${base}"
+            fi
+            mv "${entry}" "${real_target}/${base}"
+        done
+        rm -rf "${stage_dir}" "${old_dir}" 2>/dev/null || true
         # fpk 内文件属主是构建机 uid (如 1001), 必须在启动前统一归属为服务账号,
         # 否则 dsh 账号对产物无写权限 → 0.0.0.0 webserver 补丁 open("w") 报 EACCES,
         # 补丁缺失 → 上游 wildcard 校验拒绝 0.0.0.0 绑定 → dsh 启动失败.
@@ -809,12 +967,22 @@ hot_apply() {
         done
     fi
     if [ -f "${tmp_dir}/manifest" ]; then
-        cp -f "${tmp_dir}/manifest" "${APP_DIR}/manifest.newtmp" 2>/dev/null \
-            && mv -f "${APP_DIR}/manifest.newtmp" "${APP_DIR}/manifest" 2>/dev/null \
-            || { rm -f "${APP_DIR}/manifest.newtmp"; log "hot-apply: WARN 替换 manifest 失败"; }
+        if [ -L "${APP_DIR}/manifest" ]; then
+            log "hot-apply: WARN ${APP_DIR}/manifest 是符号链接, 跳过替换"
+        else
+            rm -f "${APP_DIR}/manifest.newtmp" 2>/dev/null || true
+            cp -f "${tmp_dir}/manifest" "${APP_DIR}/manifest.newtmp" 2>/dev/null \
+                && mv -f "${APP_DIR}/manifest.newtmp" "${APP_DIR}/manifest" 2>/dev/null \
+                || { rm -f "${APP_DIR}/manifest.newtmp"; log "hot-apply: WARN 替换 manifest 失败"; }
+        fi
     fi
 
     rm -rf "${tmp_dir}"
+    rm -f "${DATA_DIR}/.runtime-compat.sig" 2>/dev/null || true
+    # hot-apply 以 root 运行时 log() 可能新建 app.log, 归还属主避免 dsh 账号后续 EACCES
+    if [ "$(id -u)" -eq 0 ] && id dsh >/dev/null 2>&1; then
+        chown dsh:dsh "${LOG}" 2>/dev/null || true
+    fi
     log "hot-apply: 产物覆盖完成，重新启动服务 ..."
 
     # 6. 启动服务: 优先走应用中心官方 start (fnOS 状态同步, 按钮/判活不再脱节);
@@ -893,7 +1061,7 @@ case "${1:-}" in
     start) start ;;
     stop) stop ;;
     status) status ;;
-    restart) stop; sleep 1; start ;;
+    restart) stop; start ;;
     start-dashboard) start_dashboard ;;
     restart-dashboard) restart_dashboard ;;
     hot-apply) shift; hot_apply "$@" ;;

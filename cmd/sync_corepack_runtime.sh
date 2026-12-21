@@ -22,8 +22,14 @@ RUNTIME="${SERVER_DIR}/runtime"
 DEST="${RUNTIME}/lib/node_modules/corepack"
 mkdir -p "${RUNTIME}/bin" "${RUNTIME}/lib/node_modules"
 
-if [ -f "${DEST}/dist/corepack.js" ] && cmp -s "${SRC}/package.json" "${DEST}/package.json"; then
+if [ -f "${DEST}/dist/corepack.js" ] && cmp -s "${SRC}/package.json" "${DEST}/package.json" \
+    && [ -x "${RUNTIME}/bin/npm" ] && [ -x "${RUNTIME}/bin/npx" ] && [ -x "${RUNTIME}/bin/corepack" ]; then
     echo "corepack runtime: already synced"
+    exit 0
+fi
+
+if [ -f "${DEST}/dist/corepack.js" ] && cmp -s "${SRC}/package.json" "${DEST}/package.json"; then
+    echo "corepack runtime: wrappers refreshed"
 else
     rm -rf "${DEST}"
     cp -a "${SRC}" "${DEST}"

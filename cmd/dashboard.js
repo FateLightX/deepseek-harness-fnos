@@ -43,6 +43,7 @@ function detectSharedHome(dataDir) {
   if (process.env.WORK_HOME) cands.push(process.env.WORK_HOME);
   if (process.env.TRIM_DATA_SHARE_PATHS) cands.push(path.join(process.env.TRIM_DATA_SHARE_PATHS.split(":")[0], "dsh_home"));
   const appDir = process.env.APP_DIR || "/var/apps/dsh";
+  cands.push(path.join(appDir, "shares", "dsh", "dsh_home"));
   cands.push(path.join(appDir, "share", "dsh", "dsh_home"));
   for (const v of (() => { try { return fs.readdirSync("/").filter(d => /^vol\d+$/.test(d)); } catch { return []; } })())
     cands.push(path.join("/", v, "@appshare/dsh/dsh_home"));
@@ -194,25 +195,35 @@ function pnpmEnv() {
   return env;
 }
 
-// ---- 信任围栏: 与 dsh/cmd/main 同一信任面 ----
+// ---- 信任围栏: 与 dsh/cmd/main 同一信任面 (带短 TTL / mtime 缓存, 避免每请求扫网卡与读盘) ----
+let localIpsCache = { at: 0, val: null };
 function localIps() {
+  const now = Date.now();
+  if (localIpsCache.val && now - localIpsCache.at < 30000) return localIpsCache.val;
   const out = new Set(["127.0.0.1", "::1", "localhost"]);
   for (const ifs of Object.values(os.networkInterfaces()).flat())
     if (ifs && ifs.address) out.add(ifs.address);
+  localIpsCache = { at: now, val: out };
   return out;
 }
+let trustedHostsCache = { mtime: -1, val: null };
 function trustedHosts() {
   // 内置两条飞牛 FN Connect 域名后缀 (issue #7); 其余来自用户的 trusted_hosts.conf
   // 凭据类配置在数据区 (CRED_DIR), 共享布局下 DSH_HOME 是 @appshare 工作区.
+  const f = CRED_DIR ? path.join(CRED_DIR, "trusted_hosts.conf") : null;
+  let mtime = 0;
+  if (f) { try { mtime = fs.statSync(f).mtimeMs; } catch { mtime = 0; } }
+  if (trustedHostsCache.val && trustedHostsCache.mtime === mtime) return trustedHostsCache.val;
   const out = new Set(["fnos.net", "5ddd.com"]);
-  try {
-    const f = CRED_DIR ? path.join(CRED_DIR, "trusted_hosts.conf") : null;
-    if (f && fs.existsSync(f))
+  if (f && mtime) {
+    try {
       for (const line of fs.readFileSync(f, "utf8").split("\n")) {
         let h = line.replace(/^https?:\/\//, "").replace(/\/$/, "").trim();
         if (h && !h.startsWith("#")) out.add(h);
       }
-  } catch {}
+    } catch {}
+  }
+  trustedHostsCache = { mtime, val: out };
   return out;
 }
 // Host 头可能形如 "192.168.1.5:28001" / "[::1]:28001" / "dsh.xxx.fnos.net:80";
@@ -260,6 +271,18 @@ const JSON_APIS = new Set([
 ]);
 
 // ---- 工具 ----
+function execFileAsync(cmd, args, opts = {}) {
+  return new Promise((resolve, reject) => {
+    execFile(cmd, args, { encoding: "utf8", maxBuffer: 4 * 1024 * 1024, ...opts }, (err, stdout, stderr) => {
+      if (err) {
+        err.stdout = stdout || "";
+        err.stderr = stderr || "";
+        return reject(err);
+      }
+      resolve({ stdout: stdout || "", stderr: stderr || "" });
+    });
+  });
+}
 function sh(cmd, args, opts = {}) {
   try { return execFileSync_sh(cmd, args, opts); } catch (e) { return (e.stdout || "") + (e.stderr || String(e.message || "")); }
 }
@@ -268,6 +291,9 @@ function execFileSync_sh(cmd, args, opts) {
   if (r.error) throw r.error;
   return (r.stdout || "") + (r.stderr || "");
 }
+const LOG_DATE_RE = /\b(\d{4}-\d{2}-\d{2}|\d{2}-\d{2}-\d{2})(?=[T\s\]\-,;:]|$)/;
+const LOG_DATE_RE_G = /\b(\d{4}-\d{2}-\d{2}|\d{2}-\d{2}-\d{2})(?=[T\s\]\-,;:]|$)/g;
+const logDatesCache = new Map(); // file -> { mtime, size, dates }
 function tail(file, lines = 200, date = "") {
   try {
     const st = fs.statSync(file);
@@ -279,19 +305,61 @@ function tail(file, lines = 200, date = "") {
     fs.readSync(fd, buf, 0, size, st.size - size);
     fs.closeSync(fd);
     let all = buf.toString("utf8").split("\n").filter(Boolean);
-    // 按天过滤: 有日期戳的行开启一个"日期块", 无日期戳的行 (grep 管道折行的续行 / 普通消息)
-    // 归属上一个有日期戳的行 — 否则折行续行会被误分到错误日期
     if (date) {
-      const dateRe = /\b(\d{4}-\d{2}-\d{2}|\d{2}-\d{2}-\d{2})(?=[T\s\]\-,;:]|$)/;
       let cur = null;
       all = all.filter(l => {
-        const m = l.match(dateRe);
+        const m = l.match(LOG_DATE_RE);
         if (m) cur = m[1].length === 8 ? "20" + m[1] : m[1];
         return cur === null || cur === date;
       });
     }
     return all.slice(-lines).join("\n");
   } catch (e) { return "(日志不存在: " + file + ")"; }
+}
+// 单次异步读取日志并提取日期列表 (带 mtime+size 缓存): 避免旧版同一日志同步读两遍 (4MB) + 每次全扫正则
+async function readLogWithDates(file, lines = 300, date = "", grep = "") {
+  let fh = null;
+  try {
+    fh = await fs.promises.open(file, "r");
+    const st = await fh.stat();
+    const cached = logDatesCache.get(file);
+    const datesFresh = cached && cached.mtime === st.mtimeMs && cached.size === st.size;
+    // 日期列表命中缓存且未按天过滤时只需读 512KB, 否则单次读最多 2MB 同时供内容过滤与日期提取
+    const maxBytes = (date || !datesFresh) ? 2 * 1024 * 1024 : 512 * 1024;
+    const readLen = Math.min(st.size, maxBytes);
+    const buf = Buffer.allocUnsafe(readLen);
+    if (readLen > 0) await fh.read(buf, 0, readLen, st.size - readLen);
+    const raw = buf.toString("utf8");
+
+    let dates;
+    if (datesFresh) {
+      dates = cached.dates;
+    } else {
+      const seen = new Set();
+      for (const m of raw.matchAll(LOG_DATE_RE_G)) {
+        const d = m[1].length === 8 ? "20" + m[1] : m[1];
+        seen.add(d);
+      }
+      dates = [...seen].sort().reverse().slice(0, 30);
+      logDatesCache.set(file, { mtime: st.mtimeMs, size: st.size, dates });
+    }
+
+    let all = raw.split("\n").filter(Boolean);
+    if (date) {
+      let cur = null;
+      all = all.filter(l => {
+        const m = l.match(LOG_DATE_RE);
+        if (m) cur = m[1].length === 8 ? "20" + m[1] : m[1];
+        return cur === null || cur === date;
+      });
+    }
+    if (grep) all = all.filter(l => l.toLowerCase().includes(grep));
+    return { text: all.slice(-lines).join("\n"), dates };
+  } catch {
+    return { text: "(日志不存在: " + file + ")", dates: [] };
+  } finally {
+    if (fh) { try { await fh.close(); } catch {} }
+  }
 }
 function manifestField(k) {
   try {
@@ -332,9 +400,15 @@ function needsProxy(host) {
 function proxyConnect(proxyUrl, host, port, timeout = 15000) {
   return new Promise((resolve, reject) => {
     const u = new URL(proxyUrl);
-    const req = http.request({
-      host: u.hostname, port: Number(u.port) || 80, method: "CONNECT",
-      path: host + ":" + port, headers: { Host: host + ":" + port, "User-Agent": "dsh-dashboard" }, timeout,
+    const mod = u.protocol === "https:" ? https : http;
+    const headers = { Host: host + ":" + port, "User-Agent": "dsh-dashboard" };
+    if (u.username || u.password) {
+      const cred = decodeURIComponent(u.username || "") + ":" + decodeURIComponent(u.password || "");
+      headers["Proxy-Authorization"] = "Basic " + Buffer.from(cred).toString("base64");
+    }
+    const req = mod.request({
+      host: u.hostname, port: Number(u.port) || (u.protocol === "https:" ? 443 : 80), method: "CONNECT",
+      path: host + ":" + port, headers, timeout,
     });
     req.on("connect", (res, socket) => {
       if (res.statusCode === 200) return resolve(socket);
@@ -380,35 +454,116 @@ function httpGet(url, timeout = 6000) {
 }
 
 // ---- API handlers ----
+let volsCache = { at: 0, val: [] };
+function rootVolDirs() {
+  const now = Date.now();
+  if (volsCache.at && now - volsCache.at < 60000) return volsCache.val;
+  let val = [];
+  try { val = fs.readdirSync("/").filter(v => /^vol\d+$/.test(v)); } catch {}
+  volsCache = { at: now, val };
+  return val;
+}
 function installedDshVersion() {
   const cands = [
     path.join(APP_DIR, "server/node_modules/@deepseek-ai/dsh/package.json"),
     path.join(APP_DIR, "target/server/node_modules/@deepseek-ai/dsh/package.json"),
   ];
-  try { for (const v of fs.readdirSync("/")) { if (/^vol\d+$/.test(v)) cands.push(path.join("/", v, "@appcenter/dsh/server/node_modules/@deepseek-ai/dsh/package.json")); } } catch {}
+  for (const v of rootVolDirs()) cands.push(path.join("/", v, "@appcenter/dsh/server/node_modules/@deepseek-ai/dsh/package.json"));
   for (const c of cands) { try { return JSON.parse(fs.readFileSync(c, "utf8")).version; } catch {} }
   return null;
 }
-// 磁盘占用 (issue #8 P2): du 慢, 10 分钟缓存
-let diskCache = { at: 0, val: null };
-function diskUsage() {
-  if (diskCache.val && Date.now() - diskCache.at < 600000) return diskCache.val;
-  const du = dir => { try { return execFileSync("du", ["-sh", dir], { timeout: 60000 }).toString().split("\t")[0].trim(); } catch { return null; } };
-  const out = {};
-  if (DATA_DIR) out.dataDir = du(DATA_DIR);
-  if (DSH_HOME) out.speech = du(path.join(DSH_HOME, "speech-to-text"));
-  const upd = UPDATE_DIR && selectedUpdateDir();
-  if (upd && fs.existsSync(upd)) out.update = du(upd);
-  diskCache = { at: Date.now(), val: out };
-  return out;
+// 磁盘占用 (issue #8 P2): 异步 du + stale-while-revalidate (10 分钟缓存), 绝不阻塞事件循环.
+// 若用户选择了外部授权共享目录, 只统计其中的 .fpk 体积之和, 避免 du -sh 递归扫整块共享盘.
+let diskCache = { at: 0, val: {}, inflight: null };
+async function duAsync(dir) {
+  try {
+    const { stdout } = await execFileAsync("du", ["-sh", dir], { timeout: 60000 });
+    return stdout.split("\t")[0].trim() || null;
+  } catch { return null; }
+}
+async function fpkTotalSizeAsync(dir) {
+  try {
+    const names = await fs.promises.readdir(dir);
+    let total = 0;
+    for (const f of names) {
+      if (!f.endsWith(".fpk")) continue;
+      try { total += (await fs.promises.stat(path.join(dir, f))).size; } catch {}
+    }
+    return humanSize(total);
+  } catch { return null; }
+}
+function refreshDiskUsage() {
+  if (diskCache.inflight) return diskCache.inflight;
+  diskCache.inflight = (async () => {
+    const upd = UPDATE_DIR && selectedUpdateDir();
+    const [dataDirSz, speechSz, updSz] = await Promise.all([
+      DATA_DIR ? duAsync(DATA_DIR) : Promise.resolve(null),
+      DSH_HOME ? duAsync(path.join(DSH_HOME, "speech-to-text")) : Promise.resolve(null),
+      upd ? (upd === UPDATE_DIR ? duAsync(upd) : fpkTotalSizeAsync(upd)) : Promise.resolve(null),
+    ]);
+    const out = {};
+    if (DATA_DIR) out.dataDir = dataDirSz;
+    if (DSH_HOME) out.speech = speechSz;
+    if (upd && updSz !== null) out.update = updSz;
+    diskCache.val = out;
+    diskCache.at = Date.now();
+    return out;
+  })().finally(() => { diskCache.inflight = null; });
+  return diskCache.inflight;
+}
+async function diskUsageAsync() {
+  const fresh = diskCache.at && Date.now() - diskCache.at < 600000;
+  if (fresh) return diskCache.val;
+  const p = refreshDiskUsage();
+  // 已有旧缓存时立即返回旧值并在后台刷新; 首次冷启动最多等 300ms, 不拖慢首屏
+  if (diskCache.at) return diskCache.val;
+  await Promise.race([p, new Promise(r => setTimeout(r, 300))]);
+  return diskCache.val;
+}
+// 进程运行时间: Linux 直接读 /proc (零进程 fork), 其他平台回退异步 ps
+async function processUptime(pid) {
+  const n = Number(pid);
+  if (!Number.isInteger(n) || n <= 0) return "";
+  if (process.platform === "linux") {
+    try {
+      const [statStr, upStr] = await Promise.all([
+        fs.promises.readFile(`/proc/${n}/stat`, "utf8"),
+        fs.promises.readFile("/proc/uptime", "utf8"),
+      ]);
+      const closeIdx = statStr.lastIndexOf(")");
+      if (closeIdx > 0) {
+        const fields = statStr.slice(closeIdx + 2).trim().split(/\s+/);
+        // fields[19] = starttime (第 22 列, clock ticks; Linux x86_64/arm64 固定 100Hz)
+        const startTicks = Number(fields[19]);
+        const sysUp = parseFloat(upStr.split(/\s+/)[0]);
+        if (Number.isFinite(startTicks) && Number.isFinite(sysUp)) {
+          const secs = Math.max(0, Math.floor(sysUp - startTicks / 100));
+          const days = Math.floor(secs / 86400);
+          const hrs = Math.floor((secs % 86400) / 3600);
+          const mins = Math.floor((secs % 3600) / 60);
+          const rem = secs % 60;
+          const pad = v => String(v).padStart(2, "0");
+          if (days > 0) return `${days}-${pad(hrs)}:${pad(mins)}:${pad(rem)}`;
+          if (hrs > 0) return `${pad(hrs)}:${pad(mins)}:${pad(rem)}`;
+          return `${pad(mins)}:${pad(rem)}`;
+        }
+      }
+    } catch {}
+  }
+  try {
+    const { stdout } = await execFileAsync("ps", ["-o", "etime=", "-p", String(n)], { timeout: 3000 });
+    return stdout.trim();
+  } catch { return ""; }
 }
 async function apiStatus() {
   const pid = (() => { try { return fs.readFileSync(path.join(DATA_DIR, "dsh.pid"), "utf8").trim(); } catch { return ""; } })();
   const running = pid && pidAlive(pid);
-  let uptime = "";
-  if (running) { try { uptime = execSync(`ps -o etime= -p ${Number(pid)}`).toString().trim(); } catch {} }
-  const h = await httpGet(`http://127.0.0.1:${DSH_PORT}/`, 3000);
   const proxyPid = (() => { try { return fs.readFileSync(path.join(DATA_DIR, "proxy.pid"), "utf8").trim(); } catch { return ""; } })();
+  const [uptime, h, disk] = await Promise.all([
+    running ? processUptime(pid) : Promise.resolve(""),
+    httpGet(`http://127.0.0.1:${DSH_PORT}/`, 3000),
+    diskUsageAsync(),
+  ]);
   return {
     fpkVersion: manifestField("version"),
     dshPkgVersion: installedDshVersion() || "?",
@@ -417,49 +572,69 @@ async function apiStatus() {
     dashboard: process.pid,
     dataDir: DATA_DIR,
     dshHome: DSH_HOME,
-    disk: diskUsage(),
+    disk,
   };
 }
-async function apiVersion() {
-  const st = await apiStatus();
-  const out = { fpk: st.fpkVersion, dshInstalled: st.dshPkgVersion, upstreamDsh: null, upstreamTag: null, upstreamUrl: null, projectRelease: null };
-
-  // 上游 dsh 版本探测: 优先查询 GitHub deepseek-ai/deepseek-harness Releases 的 tag
-  const ghUpstream = await httpGet("https://api.github.com/repos/deepseek-ai/deepseek-harness/releases?per_page=1", 6000);
-  if (ghUpstream.ok && ghUpstream.status === 200) {
-    try {
-      const list = JSON.parse(ghUpstream.body);
-      if (Array.isArray(list) && list.length > 0 && list[0].tag_name) {
-        const rawTag = list[0].tag_name;
-        out.upstreamTag = rawTag;
-        out.upstreamDsh = rawTag.replace(/^(dsh-)?v?/, "");
-        out.upstreamUrl = list[0].html_url || ("https://github.com/deepseek-ai/deepseek-harness/releases/tag/" + rawTag);
-      }
-    } catch {}
-  }
-
-  // 兜底: 若 GitHub 探测不到上游 tag, 则从 npmmirror / npmjs 探测
-  if (!out.upstreamDsh) {
-    for (const reg of ["https://registry.npmmirror.com/@deepseek-ai/dsh", "https://registry.npmjs.org/@deepseek-ai/dsh"]) {
-      const r = await httpGet(reg + "/latest", 6000);
-      if (r.ok) {
+let upstreamCache = { at: 0, val: null, inflight: null };
+async function fetchUpstreamDsh() {
+  if (upstreamCache.val && Date.now() - upstreamCache.at < 300000) return upstreamCache.val;
+  if (upstreamCache.inflight) return upstreamCache.inflight;
+  upstreamCache.inflight = (async () => {
+    const res = { upstreamDsh: null, upstreamTag: null, upstreamUrl: null };
+    // 上游 dsh 版本探测: 优先查询 GitHub deepseek-ai/deepseek-harness Releases 的 tag
+    const ghUpstream = await httpGet("https://api.github.com/repos/deepseek-ai/deepseek-harness/releases?per_page=1", 6000);
+    if (ghUpstream.ok && ghUpstream.status === 200) {
+      try {
+        const list = JSON.parse(ghUpstream.body);
+        if (Array.isArray(list) && list.length > 0 && list[0].tag_name) {
+          const rawTag = list[0].tag_name;
+          res.upstreamTag = rawTag;
+          res.upstreamDsh = rawTag.replace(/^(dsh-)?v?/, "");
+          res.upstreamUrl = list[0].html_url || ("https://github.com/deepseek-ai/deepseek-harness/releases/tag/" + rawTag);
+        }
+      } catch {}
+    }
+    // 兜底: 若 GitHub 探测不到上游 tag, 并行探测 npmmirror 与 npmjs
+    if (!res.upstreamDsh) {
+      const regs = ["https://registry.npmmirror.com/@deepseek-ai/dsh/latest", "https://registry.npmjs.org/@deepseek-ai/dsh/latest"];
+      const rs = await Promise.all(regs.map(u => httpGet(u, 6000)));
+      for (const r of rs) {
+        if (!r.ok) continue;
         try {
           const v = JSON.parse(r.body).version;
-          out.upstreamDsh = v;
-          out.upstreamTag = "v" + v;
-          out.upstreamUrl = "https://github.com/deepseek-ai/deepseek-harness/releases";
-          break;
+          if (v) {
+            res.upstreamDsh = v;
+            res.upstreamTag = "v" + v;
+            res.upstreamUrl = "https://github.com/deepseek-ai/deepseek-harness/releases";
+            break;
+          }
         } catch {}
       }
     }
+    if (res.upstreamDsh) { upstreamCache.val = res; upstreamCache.at = Date.now(); }
+    return res;
+  })().finally(() => { upstreamCache.inflight = null; });
+  return upstreamCache.inflight;
+}
+async function apiVersion() {
+  const out = {
+    fpk: manifestField("version"),
+    dshInstalled: installedDshVersion() || "?",
+    upstreamDsh: null, upstreamTag: null, upstreamUrl: null,
+    projectRelease: null, latestAssetSize: 0,
+  };
+  // 并行探测上游 dsh 与本项目 Release (复用 5 分钟 Release 缓存, 避免额外 GitHub 请求与限流)
+  const [up, rel] = await Promise.all([fetchUpstreamDsh(), fetchLatestRelease()]);
+  if (up) {
+    out.upstreamDsh = up.upstreamDsh;
+    out.upstreamTag = up.upstreamTag;
+    out.upstreamUrl = up.upstreamUrl;
   }
-
-  // 本项目 Release 探测: 列表降序, per_page=1 即最新。/releases/latest 对纯
-  // prerelease 仓库恒 404，因此统一走列表端点。
-  let tag = null;
-  const h = await httpGet("https://api.github.com/repos/FateLightX/deepseek-harness-fnos/releases?per_page=1", 6000);
-  if (h.ok) { try { const l = JSON.parse(h.body); if (Array.isArray(l) && l[0] && l[0].tag_name) tag = l[0].tag_name; } catch {} }
-  if (tag) out.projectRelease = { tag, url: "https://github.com/FateLightX/deepseek-harness-fnos/releases/tag/" + tag };
+  if (rel && rel.tag_name) {
+    out.projectRelease = { tag: rel.tag_name, url: "https://github.com/FateLightX/deepseek-harness-fnos/releases/tag/" + rel.tag_name };
+    const asset = assetFor(rel, ARCH, "iframe") || assetFor(rel, ARCH, "");
+    if (asset && asset.size) out.latestAssetSize = asset.size;
+  }
   // 标准安装静默跳过 (fnOS 判已安装): 5 分钟内有效, 前端读一次即引导热安装
   if (applySkipDetected && Date.now() - applySkipDetected < 5 * 60 * 1000) {
     out.applySkipped = true;
@@ -481,48 +656,29 @@ const BASE_BUNDLES = new Set([
   "@deepseek-ai/dsh-experimental-tool-worktree"
 ]);
 const isBaseBundle = n => BASE_BUNDLES.has(n);
-function pluginModuleVersion(name) {
+function readPluginPkg(name) {
   const cands = [
     path.join(PROFILE(), "node_modules", name, "package.json"),
     path.join(APP_DIR, "target/server/node_modules", name, "package.json"),
     path.join(APP_DIR, "server/node_modules", name, "package.json"),
   ];
-  try {
-    for (const v of fs.readdirSync("/")) {
-      if (/^vol\d+$/.test(v)) cands.push(path.join("/", v, "@appcenter/dsh/server/node_modules", name, "package.json"));
-    }
-  } catch {}
+  for (const v of rootVolDirs()) cands.push(path.join("/", v, "@appcenter/dsh/server/node_modules", name, "package.json"));
   for (const c of cands) {
-    try {
-      const v = JSON.parse(fs.readFileSync(c, "utf8")).version;
-      if (v) return v;
-    } catch {}
+    try { return JSON.parse(fs.readFileSync(c, "utf8")); } catch {}
   }
   return null;
 }
-function pluginPlatforms(name) {
-  const cands = [
-    path.join(PROFILE(), "node_modules", name, "package.json"),
-    path.join(APP_DIR, "target/server/node_modules", name, "package.json"),
-    path.join(APP_DIR, "server/node_modules", name, "package.json"),
-  ];
-  for (const c of cands) {
-    try {
-      const platforms = JSON.parse(fs.readFileSync(c, "utf8"))?.dsh?.bundle?.platforms;
-      if (Array.isArray(platforms) && platforms.length) return platforms;
-    } catch {}
-  }
-  return [];
-}
-function pluginCompatible(name) {
+function pluginCompatible(name, pkgObj) {
   const at = name.indexOf("@", 1);
   const packageName = at > 0 ? name.slice(0, at) : name;
-  const platforms = pluginPlatforms(packageName);
-  return !platforms.length || platforms.includes(PLATFORM);
+  const pkg = pkgObj !== undefined ? pkgObj : readPluginPkg(packageName);
+  const platforms = pkg?.dsh?.bundle?.platforms;
+  return !Array.isArray(platforms) || !platforms.length || platforms.includes(PLATFORM);
 }
 function apiPlugins() {
   const pkg = JSON.parse(fs.readFileSync(PKG_JSON(), "utf8"));
   const bundles = (pkg.dsh && pkg.dsh.profile && pkg.dsh.profile.bundles) || [];
+  const bundleSet = new Set(bundles);
   const deps = pkg.dependencies || {};
   const dshVer = installedDshVersion();
   const map = new Map();
@@ -532,22 +688,27 @@ function apiPlugins() {
   }
   for (const b of bundles) {
     if (isBaseBundle(b) || map.has(b)) continue;
-    map.set(b, { name: b, version: pluginModuleVersion(b), source: "bundle" });
+    map.set(b, { name: b, version: null, source: "bundle" });
   }
-  const plugins = [...map.values()].filter(p => pluginCompatible(p.name)).map(p => {
+  // 每个插件只读盘解析一次 package.json (合并版本与平台校验, 减少 2/3 重复磁盘读取)
+  const plugins = [];
+  for (const p of map.values()) {
+    const modPkg = readPluginPkg(p.name);
+    if (!pluginCompatible(p.name, modPkg)) continue;
     const official = p.name.startsWith("@deepseek-ai/");
-    const modVer = pluginModuleVersion(p.name) || p.version;
-    return {
+    const modVer = (modPkg && modPkg.version) || p.version;
+    plugins.push({
       name: p.name,
       version: modVer || "?",
       source: p.source,
       official,
-      enabled: bundles.includes(p.name),
+      enabled: bundleSet.has(p.name),
       // 版本一致性 (issue #8 P1.3): 官方插件安装时钉到已装 dsh 版本, 不等即警示
       mismatch: official && modVer && dshVer ? modVer !== dshVer : false,
       dshVersion: official ? dshVer : undefined,
-    };
-  }).sort((a, b) => (a.official === b.official ? a.name.localeCompare(b.name) : a.official ? 1 : -1));
+    });
+  }
+  plugins.sort((a, b) => (a.official === b.official ? a.name.localeCompare(b.name) : a.official ? 1 : -1));
   return {
     profile: "web",
     packageJsonPath: PKG_JSON(),
@@ -572,8 +733,23 @@ function savePlugins(mut) {
   pkg.dsh.profile.bundles = mut(pkg.dsh.profile.bundles || [], pkg) || pkg.dsh.profile.bundles;
   writeFileAtomic(p, JSON.stringify(pkg, null, 2) + "\n");
 }
+const JSON_BODY_MAX = 1024 * 1024; // 1 MiB 上限, 防恶意超大 JSON 请求体耗尽内存
 function readBody(req) {
-  return new Promise(res => { let d = ""; req.on("data", c => (d += c)); req.on("end", () => { try { res(JSON.parse(d || "{}")); } catch { res({}); } }); });
+  return new Promise(res => {
+    let d = "", size = 0, settled = false, overflow = false;
+    const finish = val => { if (!settled) { settled = true; res(val); } };
+    req.on("data", c => {
+      size += c.length;
+      if (size > JSON_BODY_MAX) { overflow = true; return; }
+      d += c;
+    });
+    req.on("end", () => {
+      if (overflow) return finish({});
+      try { finish(JSON.parse(d || "{}")); } catch { finish({}); }
+    });
+    req.on("error", () => finish({}));
+    req.on("aborted", () => finish({}));
+  });
 }
 // 上传 fpk (Web UI 一键安装): 原始二进制 PUT 流式落盘, 不整包进内存 (fpk 约 180MB).
 // 先写 .uploading 临时名, 校验通过才 rename → 中断/超限不会留下可被误装的半成品.
@@ -668,22 +844,30 @@ function childEnv() {
 // 按钮仍停在"启用", 判活被误导). sudoers 未放行 stop/start 时回退 cmd/main restart.
 function restartDsh() {
   const log = fs.openSync(path.join(DATA_DIR, "dashboard.log"), "a");
-  const script = 'AC=/usr/local/bin/appcenter-cli; ' +
-    'if sudo -n "$AC" stop dsh && sudo -n "$AC" start dsh; then echo "appcenter lifecycle ok"; ' +
-    'else echo "appcenter stop/start not authorized, fallback to internal restart"; bash "$1" restart; fi';
-  const child = spawn("bash", ["-c", script, "dsh-restart", CMD_MAIN], { detached: true, stdio: ["ignore", log, log], env: childEnv() });
-  child.unref();
+  try {
+    const script = 'AC=/usr/local/bin/appcenter-cli; ' +
+      'if sudo -n "$AC" stop dsh && sudo -n "$AC" start dsh; then echo "appcenter lifecycle ok"; ' +
+      'else echo "appcenter stop/start not authorized, fallback to internal restart"; bash "$1" restart; fi';
+    const child = spawn("bash", ["-c", script, "dsh-restart", CMD_MAIN], { detached: true, stdio: ["ignore", log, log], env: childEnv() });
+    child.unref();
+  } finally {
+    try { fs.closeSync(log); } catch {}
+  }
 }
 // 重启面板自身 (hot-apply 覆盖 cmd/dashboard.js 后, 运行中的 node 仍是旧代码).
 // 不能直接 kill 自己再拉起 —— 进程死了没人负责重启; 故委托 cmd/main restart-dashboard
 // 在 detached 子进程里先杀旧 pid 再拉起新面板, 本进程稍后自行退出.
 function restartDashboard() {
   const log = fs.openSync(path.join(DATA_DIR, "dashboard.log"), "a");
-  // 延迟 1.2s: 先让本次 HTTP 响应回到浏览器, 再让子进程动手杀本进程.
-  // 参数直接传给 bash (不经 shell 拼接), 避免路径含空格/反斜杠被二次转义.
-  const child = spawn("bash", ["-c", 'sleep 1.2; bash "$1" restart-dashboard', "dsh-restart", CMD_MAIN],
-    { detached: true, stdio: ["ignore", log, log], env: childEnv() });
-  child.unref();
+  try {
+    // 延迟 1.2s: 先让本次 HTTP 响应回到浏览器, 再让子进程动手杀本进程.
+    // 参数直接传给 bash (不经 shell 拼接), 避免路径含空格/反斜杠被二次转义.
+    const child = spawn("bash", ["-c", 'sleep 1.2; bash "$1" restart-dashboard', "dsh-restart", CMD_MAIN],
+      { detached: true, stdio: ["ignore", log, log], env: childEnv() });
+    child.unref();
+  } finally {
+    try { fs.closeSync(log); } catch {}
+  }
   // 兜底: 由本进程主动「先让出端口再退出」——比等待外部 kill 更可靠 (跨平台一致).
   // 时序: 1.2s 后 cmd/main 子进程开始处理; 2.0s 时本进程停止监听端口;
   // cmd/main 固定等 3s 再拉起新面板, 因此不会 EADDRINUSE.
@@ -876,13 +1060,27 @@ function downloadToFile(url, dest) {
   }
   return downloadWithNode(url, dest);
 }
-async function fetchLatestRelease() {
-  // GitHub 列表降序 per_page=1 即最新；/releases/latest 对纯 prerelease 仓库恒 404。
-  const gh = await httpGet("https://api.github.com/repos/FateLightX/deepseek-harness-fnos/releases?per_page=1", 8000);
-  if (gh.ok && gh.status === 200) {
-    try { const l = JSON.parse(gh.body); if (Array.isArray(l) && l[0] && l[0].tag_name) return l[0]; } catch {}
-  }
-  return null;
+// 本项目最新 Release 缓存 (5 分钟 TTL + 在途去重, /api/version 与 /api/update/url 共用, 避免重复打 GitHub API 触发限流)
+let releaseCache = { at: 0, val: null, inflight: null };
+async function fetchLatestRelease(forceRefresh = false) {
+  if (!forceRefresh && releaseCache.val && Date.now() - releaseCache.at < 300000) return releaseCache.val;
+  if (releaseCache.inflight) return releaseCache.inflight;
+  releaseCache.inflight = (async () => {
+    // GitHub 列表降序 per_page=1 即最新；/releases/latest 对纯 prerelease 仓库恒 404。
+    const gh = await httpGet("https://api.github.com/repos/FateLightX/deepseek-harness-fnos/releases?per_page=1", 8000);
+    if (gh.ok && gh.status === 200) {
+      try {
+        const l = JSON.parse(gh.body);
+        if (Array.isArray(l) && l[0] && l[0].tag_name) {
+          releaseCache.val = l[0];
+          releaseCache.at = Date.now();
+          return l[0];
+        }
+      } catch {}
+    }
+    return null;
+  })().finally(() => { releaseCache.inflight = null; });
+  return releaseCache.inflight;
 }
 function assetFor(release, arch, variant) {
   const list = (release.assets || []).map(a => ({ name: a.name, url: a.browser_download_url || a.path || "", size: a.size || 0 }));
@@ -899,13 +1097,14 @@ function updateFiles() {
     return { name: f, size, mtime };
   });
 }
-// sudo 授权探测 (issue #4): sudo -n -l 只列规则不执行命令, 安全.
-// 按**实际文件路径**校验: sudoers 白名单路径必须覆盖当前下载目录里的 fpk.
-// install-fpk 与 hot-apply 两条命令分别判定, 页面据此明确提示还缺哪一条授权.
-function sudoRules() {
-  const r = spawnSync("sudo", ["-n", "-l"], { encoding: "utf8", timeout: 5000 });
-  if (r.error || r.status !== 0) return "";
-  return (r.stdout || "") + (r.stderr || "");
+// sudo 授权探测 (issue #4): 异步执行 sudo -n -l + 60s 缓存 (按下载目录隔离),
+// 避免轮询期间每秒同步 fork 多次 sudo 阻塞事件循环与刷爆 auth.log.
+let sudoCache = { at: 0, dir: "", val: null, inflight: null };
+async function sudoRulesAsync() {
+  try {
+    const { stdout, stderr } = await execFileAsync("sudo", ["-n", "-l"], { timeout: 5000 });
+    return (stdout || "") + (stderr || "");
+  } catch { return ""; }
 }
 function ruleCovers(out, cmd, probe) {
   if (!out) return false;
@@ -924,28 +1123,43 @@ function ruleCovers(out, cmd, probe) {
   }
   return false;
 }
-function sudoMayRun(argv) {
+async function sudoMayRunAsync(argv) {
   // sudo -n -l <args>: NOPASSWD 放行时退出码 0, 未授权/需密码时非 0 — 直接验证,
   // 不受 sudo -l 显示格式影响 (0.2.2-rc.2 实测长规则会从 token 中间折行)
-  const r = spawnSync("sudo", ["-n", "-l", ...argv], { encoding: "utf8", timeout: 5000 });
-  return !r.error && r.status === 0;
+  try {
+    await execFileAsync("sudo", ["-n", "-l", ...argv], { timeout: 5000 });
+    return true;
+  } catch { return false; }
 }
-function sudoAuthStatus() {
+async function sudoAuthStatusAsync(forceRefresh = false) {
   const dir = selectedUpdateDir();
-  const files = updateFiles();
-  const probe = path.join(dir, files.map(f => f.name).sort().pop() || "probe.fpk");
-  const out = sudoRules();
-  let install = ruleCovers(out, "install-fpk", probe);
-  let hot = ruleCovers(out, "hot-apply", probe);
-  // 兜底探测: sudo -l 的长规则输出会从 token 中间折行 (实测 `hot-apply` 被切成 ho / t-apply 两行),
-  // 折行合并 (\n\s+ → 空格) 只能处理 token 边界折行, 词中切断会在 token 里插入空格 → 文本解析
-  // 误判未授权. 文本解析命中时跳过探测 (轮询零额外开销), 未命中时用退出码探测兜底.
-  if (!install) install = sudoMayRun(["/usr/local/bin/appcenter-cli", "install-fpk", probe]);
-  if (!hot) hot = sudoMayRun([CMD_MAIN, "hot-apply", probe]);
-  return { install, hot, authorized: install && hot };
+  if (!forceRefresh && sudoCache.val && sudoCache.dir === dir && Date.now() - sudoCache.at < 60000) {
+    return sudoCache.val;
+  }
+  if (!forceRefresh && sudoCache.inflight && sudoCache.dir === dir) return sudoCache.inflight;
+  sudoCache.dir = dir;
+  sudoCache.inflight = (async () => {
+    const files = updateFiles();
+    const probe = path.join(dir, files.map(f => f.name).sort().pop() || "probe.fpk");
+    const out = await sudoRulesAsync();
+    let install = ruleCovers(out, "install-fpk", probe);
+    let hot = ruleCovers(out, "hot-apply", probe);
+    // 兜底探测并行执行: 仅对文本解析未命中的项做退出码探测
+    const [instFallback, hotFallback] = await Promise.all([
+      install ? Promise.resolve(true) : sudoMayRunAsync(["/usr/local/bin/appcenter-cli", "install-fpk", probe]),
+      hot ? Promise.resolve(true) : sudoMayRunAsync([CMD_MAIN, "hot-apply", probe]),
+    ]);
+    install = instFallback;
+    hot = hotFallback;
+    const val = { install, hot, authorized: install && hot };
+    sudoCache.val = val;
+    sudoCache.at = Date.now();
+    return val;
+  })().finally(() => { sudoCache.inflight = null; });
+  return sudoCache.inflight;
 }
-function sudoAuthorized(cmd = "install-fpk") {
-  const st = sudoAuthStatus();
+async function sudoAuthorizedAsync(cmd = "install-fpk", forceRefresh = true) {
+  const st = await sudoAuthStatusAsync(forceRefresh);
   return cmd === "hot-apply" ? st.hot : st.install;
 }
 // sudoers 白名单跟随所选目录生成: 卷号通配 (/vol4 → /vol*), 支持官方 install-fpk、
@@ -957,17 +1171,19 @@ function sudoHintFor(dir) {
 let updateBusy = false;
 async function updateDownload(force = false) {
   if (updateBusy || dlState.busy) return { ok: false, err: "已有下载在进行" };
-  const rel = await fetchLatestRelease();
-  if (!rel) return { ok: false, err: "无法获取最新 Release (GitHub 不可达)" };
-  const cur = manifestField("version");
-  const tag = (rel.tag_name || "").replace(/^v/, "");
-  const asset = assetFor(rel, ARCH, "iframe") || assetFor(rel, ARCH, "");
-  if (!asset || !asset.url) return { ok: false, err: "Release 未含 " + ARCH + " 架构 fpk 附件 (需 GitHub 可达)" };
-  if (!force && tag === cur && !rel.prerelease) return { ok: false, err: "当前已是最新版本 " + cur, same: true };
-  updateBusy = true; dlState.busy = true; dlState.err = null; dlState.file = asset.name; dlState.received = 0; dlState.total = 0; dlState.speed = 0;
+  // 在任何 await 之前同步加锁, 避免并发请求同时穿透校验竞争写入同一 .part 文件
+  updateBusy = true; dlState.busy = true; dlState.err = null; dlState.file = null; dlState.received = 0; dlState.total = 0; dlState.speed = 0;
   dlState.reqs = []; dlState.req = null; dlState.connecting = false; dlState.cancelling = false; dlState.lastDataAt = Date.now();
   let dest = null;
   try {
+    const rel = await fetchLatestRelease();
+    if (!rel) return { ok: false, err: "无法获取最新 Release (GitHub 不可达)" };
+    const cur = manifestField("version");
+    const tag = (rel.tag_name || "").replace(/^v/, "");
+    const asset = assetFor(rel, ARCH, "iframe") || assetFor(rel, ARCH, "");
+    if (!asset || !asset.url) return { ok: false, err: "Release 未含 " + ARCH + " 架构 fpk 附件 (需 GitHub 可达)" };
+    if (!force && tag === cur && !rel.prerelease) return { ok: false, err: "当前已是最新版本 " + cur, same: true };
+    dlState.file = asset.name;
     const dir = selectedUpdateDir();
     fs.mkdirSync(dir, { recursive: true });
     // 清理旧下载: 仅限本应用产物 (dsh-*). 下载目录可能是用户授权的共享目录,
@@ -997,17 +1213,21 @@ function pickUpdateFile(name) {
   if (name && list.includes(name)) return path.join(selectedUpdateDir(), name);
   return path.join(selectedUpdateDir(), list.sort().pop());
 }
-function updateApply(name) {
+async function updateApply(name) {
   // sudo -n: 未授权时立即失败 (不挂起), 返回一次性授权命令
   const files = updateFiles();
   if (!files.length) return { ok: false, err: "update 目录没有已下载的 fpk" };
-  if (!sudoAuthorized("install-fpk")) return { ok: false, err: "sudo 白名单未覆盖当前下载目录 (授权命令见下方, 路径跟随所选目录)" };
+  if (!(await sudoAuthorizedAsync("install-fpk"))) return { ok: false, err: "sudo 白名单未覆盖当前下载目录 (授权命令见下方, 路径跟随所选目录)" };
   const file = pickUpdateFile(name);
   const verBefore = manifestField("version");
   const log = fs.openSync(path.join(DATA_DIR, "dashboard.log"), "a");
-  const child = spawn("sudo", ["-n", "/usr/local/bin/appcenter-cli", "install-fpk", file], { detached: true, stdio: ["ignore", log, log] });
-  child.on("error", () => {});
-  child.unref();
+  try {
+    const child = spawn("sudo", ["-n", "/usr/local/bin/appcenter-cli", "install-fpk", file], { detached: true, stdio: ["ignore", log, log] });
+    child.on("error", () => {});
+    child.unref();
+  } finally {
+    try { fs.closeSync(log); } catch {}
+  }
   // fnOS 对预发布号 (0.2.2-rc.1 → rc.2) 会判"已安装"静默跳过 (2026-11-13 实测):
   // Verifying files + is installed 但版本不变. 后台轮询版本 90s, 未变则告知前端引导热安装.
   let polls = 0;
@@ -1027,16 +1247,20 @@ function updateApply(name) {
 }
 // 标准安装静默跳过检测 (上述轮询落标记): /api/version 消费, 前端据此弹热安装引导
 let applySkipDetected = 0;
-function updateHotApply(name) {
+async function updateHotApply(name) {
   // 原地解包覆盖热更新: 绕过 fnOS 版本号必须递增的限制, 适合同版本修复与重装
   const files = updateFiles();
   if (!files.length) return { ok: false, err: "update 目录没有已下载的 fpk" };
-  if (!sudoAuthorized("hot-apply") && !sudoAuthorized(CMD_MAIN)) return { ok: false, err: "sudo 白名单未覆盖 hot-apply 命令 (请在终端执行下方授权命令)" };
+  if (!(await sudoAuthorizedAsync("hot-apply"))) return { ok: false, err: "sudo 白名单未覆盖 hot-apply 命令 (请在终端执行下方授权命令)" };
   const file = pickUpdateFile(name);
   const log = fs.openSync(path.join(DATA_DIR, "dashboard.log"), "a");
-  const child = spawn("sudo", ["-n", CMD_MAIN, "hot-apply", file], { detached: true, stdio: ["ignore", log, log] });
-  child.on("error", () => {});
-  child.unref();
+  try {
+    const child = spawn("sudo", ["-n", CMD_MAIN, "hot-apply", file], { detached: true, stdio: ["ignore", log, log] });
+    child.on("error", () => {});
+    child.unref();
+  } finally {
+    try { fs.closeSync(log); } catch {}
+  }
   return { ok: true, dispatched: true, file };
 }
 // ---- 定时强制更新 (每日计划任务) ----
@@ -1110,7 +1334,7 @@ async function autoUpdateTick() {
       if (dl.same) result = "已是最新版本, 无需更新";
       else if (!dl.ok) result = "下载失败: " + (dl.err || "未知");
       else {
-        const ap = updateHotApply();
+        const ap = await updateHotApply();
         result = ap.ok ? "已下载 " + tag + " 并下发强制覆盖热安装" : "下载完成, 热安装未下发: " + (ap.err || "未知");
       }
     }
@@ -1134,14 +1358,16 @@ function writeProxyConf(value) {
   writeFileAtomic(f, lines.filter((l, i, a) => l !== "" || i < a.length - 1).join("\n").replace(/\n{3,}/g, "\n\n").trim() + "\n", 0o600);
 
   // 同步更新面板当前进程的 process.env 与 Git 全局配置 (issue #14)
+  // 显式指定 HOME=DSH_HOME, 避免面板裸 HOME=/home/dsh 改错 .gitconfig 而非 dsh 主进程工作区
+  const gitEnv = DSH_HOME ? { ...process.env, HOME: DSH_HOME } : process.env;
   if (value) {
     for (const k of PROXY_KEYS) process.env[k] = value;
-    try { execFileSync("git", ["config", "--global", "http.proxy", value], { stdio: "ignore" }); } catch {}
-    try { execFileSync("git", ["config", "--global", "https.proxy", value], { stdio: "ignore" }); } catch {}
+    try { execFileSync("git", ["config", "--global", "http.proxy", value], { stdio: "ignore", env: gitEnv }); } catch {}
+    try { execFileSync("git", ["config", "--global", "https.proxy", value], { stdio: "ignore", env: gitEnv }); } catch {}
   } else {
     for (const k of PROXY_KEYS) delete process.env[k];
-    try { execFileSync("git", ["config", "--global", "--unset", "http.proxy"], { stdio: "ignore" }); } catch {}
-    try { execFileSync("git", ["config", "--global", "--unset", "https.proxy"], { stdio: "ignore" }); } catch {}
+    try { execFileSync("git", ["config", "--global", "--unset", "http.proxy"], { stdio: "ignore", env: gitEnv }); } catch {}
+    try { execFileSync("git", ["config", "--global", "--unset", "https.proxy"], { stdio: "ignore", env: gitEnv }); } catch {}
   }
 }
 // pnpm 失败可读化 (issue #8 P1.2)
@@ -1434,6 +1660,7 @@ function toggleTheme(){THEME=THEME==="dark"?"light":"dark";localStorage.setItem(
 let toastTimer=null;
 function toast(m,bad){const el=$("toast");el.textContent=m;el.classList.toggle("err",!!bad);el.classList.add("show");clearTimeout(toastTimer);toastTimer=setTimeout(()=>el.classList.remove("show"),3200)}
 function esc(s){return String(s==null?"":s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;")}
+function safeHref(u){const s=String(u||"").trim();return /^https?:\\/\\//i.test(s)?esc(s):""}
 function copyText(txt,btn){
   const done=()=>{if(btn){const sp=btn.querySelector("span");const tgt=sp||btn;const o=tgt.textContent;tgt.textContent=t("copied");setTimeout(()=>tgt.textContent=o,1500)}else toast(t("copied"))};
   if(navigator.clipboard&&window.isSecureContext){navigator.clipboard.writeText(txt).then(done,()=>fallback())}else fallback();
@@ -1446,7 +1673,7 @@ function renderAutoUpd(a){
   let next="";
   if(en){
     const slot=new Date(); slot.setHours(a.hour,a.minute,0,0);
-    if(a.lastRun>=slot.getTime()) slot.setDate(slot.getDate()+1);
+    if(a.lastRun>=slot.getTime()||Date.now()>=slot.getTime()) slot.setDate(slot.getDate()+1);
     next=pad2(slot.getMonth()+1)+"-"+pad2(slot.getDate())+" "+pad2(slot.getHours())+":"+pad2(slot.getMinutes());
   }
   let last="";
@@ -1533,23 +1760,25 @@ let dlPoll=null;
 let SUDO_CMD="";
 
 async function recheckSudo(btn){
-  // 「重新检测」按钮: 带加载态与结果反馈 — 此前 onclick 直接复用 loadVersion() 整页重渲染,
-  // 按钮无任何响应表现, 用户无法确认点击生效 (issue #17 反馈)
-  if(btn){btn.disabled=true;const old=btn.querySelector("span");const oldTxt=old?old.textContent:"";if(old)old.textContent=t("loading")}
-  const st=await api("/api/update/state");
+  // 「重新检测」按钮: 带加载态与结果反馈 (传 refresh=1 穿透 60s sudo 缓存)
+  if(btn){btn.disabled=true;const old=btn.querySelector("span");if(old)old.textContent=t("loading")}
+  const st=await api("/api/update/state?refresh=1");
   if(btn){btn.disabled=false;const sp=btn.querySelector("span");if(sp)sp.textContent=t("sudoRecheck")}
   if(!st) return;
   // 重渲染授权卡片与徽标 (授权区已迁至设置页, 只重渲染设置页即可)
-  await loadSet();
+  await loadSet(st);
   if(st.authorized) toast(t("sudoAuthorized"));
   else if(st.install||st.hot) toast(t("sudoPartialTip").replace("{cmds}",[!st.install?t("cmdInstall"):"",!st.hot?t("cmdHot"):""].filter(Boolean).join("、")),1);
   else toast(t("sudoNotAuthorized"),1);
 }
-async function loadVersion(){const d=await api("/api/version");if(!d)return;
+async function loadVersion(){
+const [d,st]=await Promise.all([api("/api/version"),api("/api/update/state")]);
+if(!d)return;
 let up="";
 if(d.upstreamDsh){
   const tagDisplay=d.upstreamTag||("v"+d.upstreamDsh);
-  const tagLink=d.upstreamUrl?('<a href="'+d.upstreamUrl+'" target="_blank" rel="noopener" style="text-decoration:underline">'+esc(tagDisplay)+"</a>"):esc(tagDisplay);
+  const upHref=safeHref(d.upstreamUrl);
+  const tagLink=upHref?('<a href="'+upHref+'" target="_blank" rel="noopener" style="text-decoration:underline">'+esc(tagDisplay)+"</a>"):esc(tagDisplay);
   // 已是最新判定兼容本地构建段 (docs/packaging-fpk.md §1): fpk 版本 = 上游版本 + 纯数字构建段
   // (如 0.2.0-rc.2.1), 等于上游号或以其为前缀加 "." 即视为最新; 上游真出新版时正常提示
   const inst=d.dshInstalled||"";
@@ -1557,8 +1786,10 @@ if(d.upstreamDsh){
   if(isLatest) up=pill(t("isLatest"),"ok")+" "+tagLink;
   else up=pill(t("hasNew"),"warnp")+" "+tagLink;
 } else up='<span class="dim">'+t("detectFail")+"</span>";
-let pr=d.projectRelease?('<a href="'+d.projectRelease.url+'" target="_blank" rel="noopener" style="text-decoration:underline">'+esc(d.projectRelease.tag)+"</a>"):'<span class="dim">'+t("detectFail")+"</span>";
+const prHref=d.projectRelease?safeHref(d.projectRelease.url):"";
+let pr=d.projectRelease?(prHref?('<a href="'+prHref+'" target="_blank" rel="noopener" style="text-decoration:underline">'+esc(d.projectRelease.tag)+"</a>"):esc(d.projectRelease.tag)):'<span class="dim">'+t("detectFail")+"</span>";
 let html=kv(t("fpkVer"),esc(d.fpk))+kv(t("upstreamVer"),up)+kv(t("projectRel"),pr);
+const hintText=d.latestAssetSize>0?(t("hotHint")+" · "+humanSize(d.latestAssetSize)):t("hotHint");
 // 上传置于最前: NAS 直连 GitHub 常失败, 本地上传是更可靠的路径; 下载/复制直链作为补充
 html+='<div class="row" style="margin-top:10px">'+
   '<button class="btn primary" id="uploadBtn" onclick="triggerUpload()">'+svg(ICONS.upload)+"<span>"+t("uploadFpk")+"</span></button>"+
@@ -1566,15 +1797,12 @@ html+='<div class="row" style="margin-top:10px">'+
   '<button class="btn" id="dlBtn" onclick="hotUpdate(this,false)">'+svg(ICONS.download)+"<span>"+t("hotDownload")+'</span></button>'+
   '<button class="btn" id="forceDlBtn" onclick="hotUpdate(this,true)" title="'+t("forceDownload")+'">'+svg(ICONS.refresh)+"<span>"+t("forceDownload")+'</span></button>'+
   '<button class="btn" id="linkBtn" onclick="copyLink(this)">'+svg(ICONS.copy)+"<span>"+t("copyLink")+"</span></button>"+
-  '<span class="hint" id="hotHint">'+t("hotHint")+"</span></div>";
-// hotHint 尺寸动态化: Release 资产 size 已随 /api/version 探测? 该接口不取资产 — 异步拉一次直链接口补齐 (失败静默保持文案)
-api("/api/update/url").then(u=>{const el=$("hotHint");if(el&&u&&u.ok&&u.size>0)el.textContent=t("hotHint")+" · "+humanSize(u.size)}).catch(()=>{});
+  '<span class="hint" id="hotHint">'+esc(hintText)+"</span></div>";
 // 上传说明: 明确这是「NAS 拉不到 GitHub 时」的离线通道, 上传后直接走下方安装按钮
 html+='<div class="hint" style="margin-top:4px">'+t("uploadHint")+"</div>";
 html+='<div id="upArea"></div>';
 html+='<div id="dlArea"></div>';
 // 已下载的更新 + 授权状态 + 下载目录选择
-const st=await api("/api/update/state");
 if(st){
   const files=st.files||[];
   // 下载目录 (issue #4): 默认 + fnOS 官方授权目录 (应用设置 → 授权目录)
@@ -1603,8 +1831,8 @@ $("version").innerHTML=html;
 if(st&&st.downloading){$("dlBtn")&&($("dlBtn").disabled=true);renderProgress(st);startDlPoll()}
 }
 // ---- 设置页: 定时强制更新 + sudo 授权 (数据同走 /api/update/state) ----
-async function loadSet(){
-  const st=await api("/api/update/state");if(!st)return;
+async function loadSet(preloaded){
+  const st=preloaded||await api("/api/update/state");if(!st)return;
   SUDO_CMD=st.sudoHint||"";
   const sa=$("setAutoUpd");if(sa)sa.innerHTML=renderAutoUpd(st.autoUpdate||{});
   // sudo 授权卡片: 标题 + 分步说明 + 可复制命令 (授权区整体从版本卡迁入设置页)
@@ -1622,8 +1850,8 @@ async function loadSet(){
   const ss=$("setSudo");
   if(ss){
     let sh="";
-    if(st.install||st.hot||!st.authorized){
-      if(!st.authorized&&(st.install||st.hot)){
+    if(!st.authorized){
+      if(st.install||st.hot){
         const missing=[!st.install?(t("cmdInstall")+" (install-fpk)"):"", !st.hot?(t("cmdHot")+" (hot-apply)"):""].filter(Boolean).join("、");
         sh+='<div class="sudo-missing" style="margin-bottom:8px">⚠ '+t("sudoPartialTip").replace("{cmds}",esc(missing))+'</div>';
       }
@@ -1717,7 +1945,8 @@ async function copyLink(btn){
   if(d&&d.ok&&d.url){copyText(d.url,btn)}else toast((d&&d.err)||t("opFail"),1);
 }
 function startDlPoll(){if(dlPoll)return;dlPoll=setInterval(async()=>{
-  const s=await api("/api/update/state");if(!s)return;
+  // 轻量进度轮询: 跳过 sudo 探测、trimApi 与目录扫描
+  const s=await api("/api/update/state?lite=1");if(!s)return;
   if(s.downloading)renderProgress(s);
   else{clearInterval(dlPoll);dlPoll=null;loadVersion()}
 },1000)}
@@ -1986,12 +2215,22 @@ let setLoaded=false;
 // 设置页内容 (定时强制更新 + sudo 授权 + 出站代理): 首次切入才拉取;
 // setLoaded 后语言切换/刷新全部会一并重渲染 (版本卡已回总览, 随 loadAll 常刷).
 function loadSetAll(){setLoaded=true;loadSet();loadProxy()}
-function loadAll(){loadStatus();loadVersion();loadPlugins();loadLogs();if(setLoaded)loadSetAll()}
+function loadAll(){loadStatus();loadVersion();loadPlugins();if($("view-logs").classList.contains("active"))loadLogs();if(setLoaded)loadSetAll()}
 applyTheme();applyStaticLang();loadAll();
 </script></body></html>`;
 
 // 授权命令改为运行时从 /api/update/state 获取 (跟随所选下载目录), 不再静态注入
 const HTML = HTML_TMPL;
+
+// 图标内存缓存: 避免每次打开面板都同步读盘
+let logoCache = undefined;
+function getLogoBuffer() {
+  if (logoCache !== undefined) return logoCache;
+  const cands = [path.join(APP_DIR, "ICON_256.PNG"), path.join(__dirname, "..", "ICON_256.PNG"), path.join(__dirname, "ICON_256.PNG")];
+  for (const c of cands) { try { logoCache = fs.readFileSync(c); return logoCache; } catch {} }
+  logoCache = null;
+  return null;
+}
 
 // ---- 路由 ----
 const server = http.createServer(async (req, res) => {
@@ -2014,9 +2253,8 @@ const server = http.createServer(async (req, res) => {
   try {
     if (u.pathname === "/" && req.method === "GET") return send(200, HTML, "text/html; charset=utf-8");
     if (u.pathname === "/logo.png") {
-      // dsh 应用图标 (DeepSeek 鲸鱼): NAS 上取安装目录, 本地/开发取仓库根
-      const cands = [path.join(APP_DIR, "ICON_256.PNG"), path.join(__dirname, "..", "ICON_256.PNG"), path.join(__dirname, "ICON_256.PNG")];
-      for (const c of cands) { try { const b = fs.readFileSync(c); res.writeHead(200, { "Content-Type": "image/png" }); return res.end(b); } catch {} }
+      const b = getLogoBuffer();
+      if (b) { res.writeHead(200, { "Content-Type": "image/png", "Cache-Control": "public, max-age=86400" }); return res.end(b); }
       return send(404, "not found");
     }
     if (!DATA_DIR) return send(500, JSON.stringify({ error: "未找到 dsh 数据区" }));
@@ -2031,25 +2269,7 @@ const server = http.createServer(async (req, res) => {
       const date = (u.searchParams.get("date") || "").match(/^\d{4}-\d{2}-\d{2}$/) ? u.searchParams.get("date") : "";
       const map = { app: path.join(DATA_DIR, "app.log"), dsh: path.join(DATA_DIR, "dsh.log"), dashboard: path.join(DATA_DIR, "dashboard.log") };
       if (!map[f]) return send(400, JSON.stringify({ ok: false, err: "bad file" }));
-      let text = tail(map[f], n, date);
-      if (grep) text = text.split("\n").filter(l => l.toLowerCase().includes(grep)).join("\n");
-      // 可选日期: 从文件尾部 2MB 扫描行首日期戳 (两种形态 YYYY-MM-DD / YY-MM-DD), 倒序去重, 最多 30 个
-      let dates = [];
-      try {
-        const st = fs.statSync(map[f]);
-        const size = Math.min(st.size, 2 * 1024 * 1024);
-        const fd = fs.openSync(map[f], "r");
-        const buf = Buffer.alloc(size);
-        fs.readSync(fd, buf, 0, size, st.size - size);
-        fs.closeSync(fd);
-        const seen = new Set();
-        for (const m of buf.toString("utf8").matchAll(/\b(\d{4}-\d{2}-\d{2}|\d{2}-\d{2}-\d{2})(?=[T\s\]\-,;:]|$)/g)) {
-          let d = m[1];
-          if (d.length === 8) d = "20" + d; // 26-11-13 → 2026-11-13
-          if (!seen.has(d)) { seen.add(d); dates.push(d); }
-        }
-        dates = [...seen].sort().reverse().slice(0, 30);
-      } catch {}
+      const { text, dates } = await readLogWithDates(map[f], n, date, grep);
       return send(200, JSON.stringify({ ok: true, text, dates }));
     }
     if (u.pathname === "/api/dsh/restart" && req.method === "POST") { restartDsh(); return send(200, JSON.stringify({ ok: true, msg: "restart dispatched" })); }
@@ -2064,11 +2284,11 @@ const server = http.createServer(async (req, res) => {
     }
     if (u.pathname === "/api/update/apply" && req.method === "POST") {
       const { name } = await readBody(req);
-      return send(200, JSON.stringify(updateApply(name)));
+      return send(200, JSON.stringify(await updateApply(name)));
     }
     if (u.pathname === "/api/update/hot-apply" && req.method === "POST") {
       const { name } = await readBody(req);
-      return send(200, JSON.stringify(updateHotApply(name)));
+      return send(200, JSON.stringify(await updateHotApply(name)));
     }
     if (u.pathname === "/api/update/stop" && req.method === "POST") {
       // 停止下载 (issue #11): 先置 cancelling (建连/跳转阶段也能生效), 再终止 aria2 进程或 destroy 在途 req
@@ -2114,7 +2334,8 @@ const server = http.createServer(async (req, res) => {
       const auth = await authorizedDirs();
       if (dir !== UPDATE_DIR && !auth.includes(dir)) return send(200, JSON.stringify({ ok: false, err: "目录不在授权列表中 (fnOS 应用设置 → 授权目录 添加后重试)" }));
       if (dir !== UPDATE_DIR && !fs.existsSync(dir)) return send(200, JSON.stringify({ ok: false, err: "目录不存在" }));
-      fs.writeFileSync(UPD_DIR_CONF, dir + "\n", { mode: 0o600 });
+      writeFileAtomic(UPD_DIR_CONF, dir + "\n", 0o600);
+      sudoCache.at = 0; diskCache.at = 0;
       return send(200, JSON.stringify({ ok: true, dir: selectedUpdateDir() }));
     }
     if (u.pathname === "/api/update/schedule" && req.method === "POST") {
@@ -2124,13 +2345,32 @@ const server = http.createServer(async (req, res) => {
       const h = Number(hour), m = Number(minute);
       if (!Number.isInteger(h) || h < 0 || h > 23 || !Number.isInteger(m) || m < 0 || m > 59)
         return send(200, JSON.stringify({ ok: false, err: "时间无效" }));
+      const wasEnabled = !!cfg.enabled;
+      const timeChanged = cfg.hour !== h || cfg.minute !== m;
       cfg.enabled = !!enabled; cfg.hour = h; cfg.minute = m;
+      // 首次启用或调整计划时间且今日档期已过时, 跳过今日立即补跑, 从下一个档期起执行
+      if (cfg.enabled && (!wasEnabled || timeChanged)) {
+        const slot = new Date(); slot.setHours(h, m, 0, 0);
+        if (Date.now() >= slot.getTime() && cfg.lastRun < slot.getTime()) {
+          cfg.lastRun = slot.getTime();
+        }
+      }
       if (!writeAutoUpd(cfg)) return send(200, JSON.stringify({ ok: false, err: "保存失败" }));
       return send(200, JSON.stringify({ ok: true, ...cfg }));
     }
     if (u.pathname === "/api/update/state" && req.method === "GET") {
+      // lite=1: 下载进度每秒轮询专用, 仅返回内存中的 dlState, 跳过 sudo 探测、trimApi 与目录扫描
+      if (u.searchParams.get("lite") === "1") {
+        return send(200, JSON.stringify({
+          ok: true,
+          downloading: dlState.busy, connecting: dlState.connecting, cancelling: dlState.cancelling, file: dlState.file,
+          received: dlState.received, total: dlState.total, speed: dlState.speed,
+          lastError: dlState.err,
+        }));
+      }
       const cur = selectedUpdateDir();
-      const auth = await authorizedDirs();
+      const forceRefresh = u.searchParams.get("refresh") === "1";
+      const [auth, sudoSt] = await Promise.all([authorizedDirs(), sudoAuthStatusAsync(forceRefresh)]);
       return send(200, JSON.stringify({
         ok: true, updateDir: cur, defaultDir: UPDATE_DIR,
         dirApiAvailable: !!(process.env.TRIM_API_TOKEN && dirCache.ok),
@@ -2138,7 +2378,7 @@ const server = http.createServer(async (req, res) => {
         files: updateFiles(),
         sudoHint: sudoHintFor(cur),
         autoUpdate: readAutoUpd(),
-        ...sudoAuthStatus(),
+        ...sudoSt,
         downloading: dlState.busy, connecting: dlState.connecting, cancelling: dlState.cancelling, file: dlState.file,
         received: dlState.received, total: dlState.total, speed: dlState.speed,
         lastError: dlState.err,
@@ -2152,9 +2392,16 @@ const server = http.createServer(async (req, res) => {
       writeProxyConf(v || null);
       return send(200, JSON.stringify({ ok: true, proxy: readProxyConf() }));
     }
+    // 严格校验 npm 包名 / 包 spec (禁止 - 开头防 CLI 选项注入, 禁止 .. 路径段)
+    const PKG_NAME_RE = /^(?:@[a-zA-Z0-9][a-zA-Z0-9._-]*\/)?[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
+    const PKG_SPEC_RE = /^(?:@[a-zA-Z0-9][a-zA-Z0-9._-]*\/)?[a-zA-Z0-9][a-zA-Z0-9._-]*(?:@[a-zA-Z0-9._^~>=<+-]+)?$/;
+    const stripPkgVersion = s => {
+      const at = s.indexOf("@", 1);
+      return at > 0 ? s.slice(0, at) : s;
+    };
     if (u.pathname === "/api/plugins/toggle" && req.method === "POST") {
       const { name, enable } = await readBody(req);
-      if (!/^[@a-zA-Z0-9._\/-]+$/.test(name || "")) return send(400, JSON.stringify({ ok: false, err: "bad name" }));
+      if (typeof name !== "string" || !PKG_NAME_RE.test(name) || name.includes("..")) return send(400, JSON.stringify({ ok: false, err: "bad name" }));
       savePlugins((bundles) => {
         const set = new Set(bundles);
         if (enable) set.add(name); else set.delete(name);
@@ -2164,44 +2411,46 @@ const server = http.createServer(async (req, res) => {
     }
     if (u.pathname === "/api/plugins/remove" && req.method === "POST") {
       const { name } = await readBody(req);
-      if (!/^[@a-zA-Z0-9._\/-]+$/.test(name || "")) return send(400, JSON.stringify({ ok: false, err: "bad name" }));
+      if (typeof name !== "string" || !PKG_NAME_RE.test(name) || name.includes("..")) return send(400, JSON.stringify({ ok: false, err: "bad name" }));
       let pnpm = false;
       try {
         const inv = pnpmInvoke(["remove", name]);
-        execFileSync(inv.cmd, inv.args, { cwd: PROFILE(), stdio: "ignore", timeout: 120000, env: pnpmEnv() });
+        await execFileAsync(inv.cmd, inv.args, { cwd: PROFILE(), timeout: 120000, env: pnpmEnv() });
         pnpm = true;
       } catch {}
       savePlugins((bundles) => bundles.filter(b => b !== name));
-      const deps = JSON.parse(fs.readFileSync(PKG_JSON(), "utf8")).dependencies || {};
+      const pkg = JSON.parse(fs.readFileSync(PKG_JSON(), "utf8"));
+      const deps = pkg.dependencies || {};
       if (pnpm === false && deps[name]) {
         delete deps[name];
-        const pkg = JSON.parse(fs.readFileSync(PKG_JSON(), "utf8")); pkg.dependencies = deps;
-        fs.writeFileSync(PKG_JSON(), JSON.stringify(pkg, null, 2) + "\n");
+        pkg.dependencies = deps;
+        writeFileAtomic(PKG_JSON(), JSON.stringify(pkg, null, 2) + "\n");
       }
       return send(200, JSON.stringify({ ok: true, pnpm }));
     }
     if (u.pathname === "/api/plugins/add" && req.method === "POST") {
       const { name } = await readBody(req);
-      if (!/^[@a-zA-Z0-9._/-]+$/.test(name || "")) return send(400, JSON.stringify({ ok: false, err: "bad name" }));
-      if (!pluginCompatible(name)) return send(200, JSON.stringify({ ok: false, err: `${name} 不支持当前平台 ${PLATFORM}` }));
+      if (typeof name !== "string" || !PKG_SPEC_RE.test(name) || name.includes("..")) return send(400, JSON.stringify({ ok: false, err: "bad name" }));
+      const pkgName = stripPkgVersion(name);
+      if (!pluginCompatible(pkgName)) return send(200, JSON.stringify({ ok: false, err: `${pkgName} 不支持当前平台 ${PLATFORM}` }));
       // 官方插件版本跟随 dsh: @deepseek-ai/ 作用域且未显式带 @版本/@tag 时,
       // 钉到已装 dsh 版本再装 — 该作用域 dist-tags 的 latest 可能指向 alpha
       // (如 voice-input-bundle latest=0.1.7-alpha.1), 与运行中的 rc 版不匹配
       let spec = name;
       const dshVer = installedDshVersion();
       if (name.startsWith("@deepseek-ai/") && dshVer && !name.replace(/^@/, "").includes("@")) spec = `${name}@${dshVer}`;
-      // 默认源失败回退 npmmirror (NAS 无代理时 npmjs 常超时)
+      // 默认源失败回退 npmmirror (NAS 无代理时 npmjs 常超时); 异步执行不阻塞主事件循环
       let installed = false, errTail = "";
       const inv = pnpmInvoke(["add", spec]);
       for (const extra of [[], ["--registry=https://registry.npmmirror.com"]]) {
         try {
-          execFileSync(inv.cmd, [...inv.args, ...extra], { cwd: PROFILE(), stdio: ["ignore", "pipe", "pipe"], timeout: 300000, env: pnpmEnv() });
+          await execFileAsync(inv.cmd, [...inv.args, ...extra], { cwd: PROFILE(), timeout: 300000, env: pnpmEnv() });
           installed = true;
           break;
         } catch (e) { errTail = ((e.stdout || "") + (e.stderr || "")).trim().slice(-300); }
       }
       if (!installed) return send(200, JSON.stringify({ ok: false, err: `pnpm add 失败 (pnpm 不可用、包/版本不存在或网络不通; 可在名称后显式加 @版本): ${errTail || "no output"}`, hint: pnpmHint(errTail) }));
-      savePlugins((bundles) => { const s = new Set(bundles); s.add(name); return [...s]; });
+      savePlugins((bundles) => { const s = new Set(bundles); s.add(pkgName); return [...s]; });
       return send(200, JSON.stringify({ ok: true, pinned: spec !== name ? spec : undefined }));
     }
     return send(404, JSON.stringify({ error: "not found" }));

@@ -7,6 +7,7 @@
 set -uo pipefail
 
 APP_NAME="${TRIM_APPNAME:-dsh}"
+APP_DIR="${TRIM_APPDEST:-/var/apps/${APP_NAME}}"
 APP_VOL=""
 if [ -n "${TRIM_PKGVAR:-}" ]; then
     DATA_DIR="${TRIM_PKGVAR}"

@@ -62,12 +62,22 @@ def fetch_release(repo: str, tag: str) -> dict:
     return d
 
 
+def http_text(url: str, headers=None) -> str:
+    req = urllib.request.Request(url, method="GET")
+    for k, v in (headers or {}).items():
+        req.add_header(k, v)
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return r.read().decode("utf-8", errors="replace")
+    except Exception:
+        return ""
+
+
 def fetch_readme(repo: str) -> str:
-    d = http_json(f"https://api.github.com/repos/{repo}/readme",
-                  headers={"Accept": "application/vnd.github.raw+json", "User-Agent": "release-notify"})
-    if isinstance(d, dict) and "content" in d:
-        return d["content"]
-    return d if isinstance(d, str) else ""
+    return http_text(
+        f"https://api.github.com/repos/{repo}/readme",
+        headers={"Accept": "application/vnd.github.raw+json", "User-Agent": "release-notify"},
+    )
 
 
 def md_to_plain(md: str, maxlen: int) -> str:

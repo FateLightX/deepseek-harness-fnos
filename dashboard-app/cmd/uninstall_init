@@ -1,2 +1,8 @@
 #!/bin/bash
+# uninstall_init — 卸载前停止伴生面板代理并清理 app.sock
+set -uo pipefail
+CMD_DIR="$(cd "$(dirname "$0")" && pwd)"
+if [ -x "${CMD_DIR}/main" ] || [ -f "${CMD_DIR}/main" ]; then
+    bash "${CMD_DIR}/main" stop >/dev/null 2>&1 || true
+fi
 exit 0

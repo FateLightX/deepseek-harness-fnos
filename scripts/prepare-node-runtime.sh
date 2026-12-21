@@ -74,6 +74,8 @@ rm -rf "${DEST}"
 mkdir -p "${DEST}/bin" "${DEST}/lib/node_modules"
 install -m 755 "${WORK}/${STEM}/bin/node" "${DEST}/bin/node"
 cp -a "${WORK}/${STEM}/lib/node_modules/npm" "${DEST}/lib/node_modules/npm"
+# 裁剪 npm 帮助文档与 manpage (纯文档, 运行时无需, 减少 fpk 体积与文件数)
+rm -rf "${DEST}/lib/node_modules/npm/docs" "${DEST}/lib/node_modules/npm/man" 2>/dev/null || true
 install -m 644 "${WORK}/${STEM}/LICENSE" "${DEST}/LICENSE"
 install -m 755 "${WORK}/libatomic/${LIBATOMIC_PATH}" "${DEST}/lib/libatomic.so.1"
 curl -fsSL --retry 3 -o "${DEST}/LIBATOMIC-LICENSE.txt" \

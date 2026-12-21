@@ -88,12 +88,16 @@ du -sh node_modules
 echo "==> 应用本地补丁..."
 node "${SRC_DIR}/cmd/patch_runtime_compat.js" "${SRC_DIR}/app/server"
 INDEX="node_modules/@deepseek-ai/dsh-web-frontend/dist/index.html"
-[ -f "${INDEX}" ] && python3 "${SRC_DIR}/scripts/inject_crypto_polyfill.py" "${INDEX}"
-python3 "${SRC_DIR}/cmd/patch_settings_memory.py" "node_modules/@deepseek-ai" || true
+[ -f "${INDEX}" ] || { echo "错误: ${INDEX} 不存在" >&2; exit 1; }
+python3 "${SRC_DIR}/scripts/inject_crypto_polyfill.py" "${INDEX}"
+grep -q "crypto.randomUUID" "${INDEX}" || { echo "错误: polyfill 注入失败" >&2; exit 1; }
+python3 "${SRC_DIR}/cmd/patch_settings_memory.py" "node_modules/@deepseek-ai"
+node "${SRC_DIR}/scripts/verify-inline-js.js" "${SRC_DIR}/cmd/dashboard.js"
 
-# ---- 4. 移除 .bin symlink (fnpack 不支持 symlink) + 权限修复 ----
-echo "==> 移除 .bin symlink + 修复权限..."
-find node_modules/.bin -type l 2>/dev/null | while read f; do unlink "${f}" 2>/dev/null; done || true
+# ---- 4. 裁剪冗余文件 + 移除 node_modules symlink (fnpack 不支持 symlink) + 权限修复 ----
+echo "==> 裁剪非运行时冗余文件 + 移除 node_modules symlink + 修复权限..."
+bash "${SRC_DIR}/scripts/prune-fpk-bloat.sh" "${SRC_DIR}/app/server"
+find node_modules -type l -delete 2>/dev/null || true
 chmod -R a+rX node_modules/ 2>/dev/null || true
 
 cd "${SRC_DIR}"
@@ -134,6 +138,7 @@ json.dump(d,open(p,'w'),ensure_ascii=False,indent=2)
 "
 
 # ---- 6. 打包伴生桌面应用 (dsh-dashboard.fpk) ----
+mkdir -p "${DELIVERY_NEW}" "${DELIVERY_OLD}"
 if [ -d "${SRC_DIR}/dashboard-app" ]; then
   echo "==> 打包伴生应用 dsh-dashboard.fpk ..."
   cd "${SRC_DIR}/dashboard-app"

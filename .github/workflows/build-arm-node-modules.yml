@@ -67,17 +67,47 @@ jobs:
 
         if: github.event.inputs.dsh_version != ''
 
+        env:
+
+          DSH_VERSION: ${{ github.event.inputs.dsh_version }}
+
         run: |
 
           cd app/server
 
-          npm pkg set "dependencies.@deepseek-ai/dsh=${{ github.event.inputs.dsh_version }}"          
+          npm pkg set "dependencies.@deepseek-ai/dsh=${DSH_VERSION}"
 
 
+
+      - name: 缓存 ARM64 Node 与 npm 依赖
+
+        uses: actions/cache@v4
+
+        with:
+
+          path: |
+
+            ~/.cache/dsh-runtime
+
+            ~/.cache/dsh-npm
+
+          key: dsh-arm-nm-node26.15.0-${{ hashFiles('app/server/package.json', 'app/server/package-lock.json') }}
+
+          restore-keys: |
+
+            dsh-arm-nm-node26.15.0-
 
       - name: 在 manylinux_2_28 容器内编译 ARM64 node_modules
 
-        run: bash scripts/build-arm-node-modules.sh app/server
+        run: |
+
+          mkdir -p "$HOME/.cache/dsh-runtime" "$HOME/.cache/dsh-npm"
+
+          NODE_TAR="$HOME/.cache/dsh-runtime/node-v26.15.0-linux-arm64.tar.xz"
+
+          [ -s "$NODE_TAR" ] || curl -fsSL --retry 3 -o "$NODE_TAR" "https://nodejs.org/dist/v26.15.0/node-v26.15.0-linux-arm64.tar.xz"
+
+          NODE_RUNTIME_TARBALL="$NODE_TAR" NPM_CACHE_DIR="$HOME/.cache/dsh-npm" bash scripts/build-arm-node-modules.sh app/server
 
 
 

@@ -45,13 +45,27 @@ echo "==> 目标 Node: ${NODE_FULL}"
 WORKDIR="$(mktemp -d)"
 trap 'rm -rf "${WORKDIR}"' EXIT
 
-# --- 下载 Node aarch64 官方二进制 ---
+# --- 准备 Node aarch64 官方二进制 (优先复用 NODE_RUNTIME_TARBALL 缓存) ---
 NODE_TAR="node-${NODE_FULL}-linux-arm64.tar.xz"
 NODE_URL="https://nodejs.org/dist/${NODE_FULL}/${NODE_TAR}"
-echo "==> 下载 ${NODE_URL}"
-if ! curl -fsSL --retry 3 -o "${WORKDIR}/${NODE_TAR}" "${NODE_URL}"; then
-  echo "错误: Node 二进制下载失败 (版本 ${NODE_FULL} 是否存在? 见 nodejs.org/dist/)" >&2
-  exit 1
+if [ -n "${NODE_RUNTIME_TARBALL:-}" ] && [ -f "${NODE_RUNTIME_TARBALL}" ]; then
+  echo "==> 复用本地 Node 缓存: ${NODE_RUNTIME_TARBALL}"
+  cp "${NODE_RUNTIME_TARBALL}" "${WORKDIR}/${NODE_TAR}"
+else
+  echo "==> 下载 ${NODE_URL}"
+  if ! curl -fsSL --retry 3 -o "${WORKDIR}/${NODE_TAR}" "${NODE_URL}"; then
+    echo "错误: Node 二进制下载失败 (版本 ${NODE_FULL} 是否存在? 见 nodejs.org/dist/)" >&2
+    exit 1
+  fi
+fi
+
+# --- 可选挂载宿主机 npm cache (配合 CI actions/cache 加速重复构建) ---
+DOCKER_CACHE_ARGS=()
+if [ -n "${NPM_CACHE_DIR:-}" ]; then
+  mkdir -p "${NPM_CACHE_DIR}"
+  NPM_CACHE_DIR="$(realpath "${NPM_CACHE_DIR}")"
+  DOCKER_CACHE_ARGS=(-v "${NPM_CACHE_DIR}:/tmp/npm-cache")
+  echo "==> 复用宿主 npm 缓存: ${NPM_CACHE_DIR}"
 fi
 
 # --- 在 manylinux 容器内编译 node_modules ---
@@ -59,6 +73,7 @@ echo "==> 在 ${MANYLINUX_IMAGE} 容器内 npm install..."
 docker run --rm \
   -v "${APP_SERVER_DIR}:/work/server" \
   -v "${WORKDIR}:/opt/node-tar:ro" \
+  "${DOCKER_CACHE_ARGS[@]}" \
   -w /work/server \
   -e NODE_MAJOR \
   -e npm_config_jobs=2 \
@@ -77,11 +92,12 @@ docker run --rm \
     mkdir -p node_modules
 
     # npm install (native 模块在此 glibc 2.28 环境下编译)
-    # npm cache 放容器内 /tmp, 避免落到宿主管控目录 (root 归属, 宿主无法清理)
     npm install --registry=https://registry.npmjs.org/ --no-audit --no-fund
 
-    # 将产物改为宿主可读可删 (node_modules 由 root 创建, 确保宿主能接管)
-    chown -R "$(stat -c %u:%g /work/server)" node_modules 2>/dev/null || true
+    # 将产物与缓存属主归还给宿主 uid, 确保宿主及 CI cache 可正常读写清理
+    HOST_UG="$(stat -c %u:%g /work/server)"
+    chown -R "${HOST_UG}" node_modules 2>/dev/null || true
+    chown -R "${HOST_UG}" /tmp/npm-cache 2>/dev/null || true
 
     # 输出原生模块信息
     echo "--- 原生模块列表 ---"
