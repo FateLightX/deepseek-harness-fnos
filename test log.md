@@ -15,9 +15,18 @@
 | 网关回归 | ✅ 本地 Unix socket 模拟 `/app/dsh`：HTML 200、`<base href="/app/dsh/">`、`/app/dsh/assets/...` / `/app/dsh/plugins/...` / `/app/dsh/api/...` 均 200，错误根路径 `/app/...` 404 |
 | 脚本静态检查 | ✅ `bash -n scripts/prepare-node-runtime.sh scripts/build-x86-offline.sh`、`actionlint build-fpk.yml build-dashboard-app.yml`、`git diff --check` 全部通过 |
 | 打包入口 | ✅ ARM workflow / 脚本 / 文档已删除；`build-fpk.yml` 固定 x86，`prepare-node-runtime.sh` 仅接受 x86 |
-| Actions artifact | ✅ 旧提交 `7cca3f1` 的 x86 run `50706281977` success（`dsh-fpk-x86-7cca3f157b17b5105fb78126dcdc237e2eba2aec`） |
+| Release Actions | ✅ run `50707097259`（提交 `7516591`）success，自动上传 3 个资产到 `v0.3.0-rc.4.1` |
+| 打包产物 | ✅ `dsh-0.3.0-rc.4.1-x86.fpk` / `dsh-0.3.0-rc.4.1-iframe-x86.fpk`，约 244 MB/个 |
+| 包内版本 | ✅ manifest `version=0.3.0-rc.4.1`、`platform=x86`；`@deepseek-ai/dsh` 仍为 `0.3.0-rc.4` |
+| 包内修复 | ✅ `cmd/proxy.py` 含 `<base>` 固定与 `/api/` 垫片；`cmd/dashboard.js` 含跨站围栏；Node x86_64 ELF、`libatomic.so.1` 与 5 个补丁均在 |
 
-> 本次 `0.3.0-rc.4.1` Release 由包含上述本地修复的提交重新构建发布。
+### Release 资产校验（v0.3.0-rc.4.1）
+
+| 资产 | SHA-256 | 校验 |
+|---|---|---|
+| `dsh-0.3.0-rc.4.1-iframe-x86.fpk` | `c3b2c1089ef7b86dc7db8c37588544b2c07414d8c4fcdb5fdcd3cc74f323cdbf` | ✅ 与 GitHub digest 一致 |
+| `dsh-0.3.0-rc.4.1-x86.fpk` | `6757ec7d893b22b5be38717d5ded15e57f62f2e7a93e9bd51a70820e8551a10b` | ✅ 与 GitHub digest 一致 |
+| `dsh-dashboard-v1.0.2.fpk` | `7944c40cdb2e411309b1e80acd08a16681ac1425f9366d746fccc5096740068e` | ✅ 与 GitHub digest 一致 |
 
 ## 0.3.0-rc.4 (2026-12-18)
 
