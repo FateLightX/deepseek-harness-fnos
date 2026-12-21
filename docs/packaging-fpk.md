@@ -3,7 +3,7 @@
 > DeepSeek Harness for fnOS 的两条打包路径：**GitHub Actions 在线打包**（推荐，无需本地构建机）
 > 和 **离线脚本**（NAS / 容器本机构建）。两者产出一致的 fpk（url 版 + iframe 版）。
 >
-> 相关文档：[arm-build.md](arm-build.md)（ARM 多架构细节）、[upstream-sync-checklist.md](upstream-sync-checklist.md)（同步上游后补丁核对）。
+> 相关文档：[upstream-sync-checklist.md](upstream-sync-checklist.md)（同步上游后补丁核对）。
 
 ---
 
@@ -42,12 +42,11 @@
 
 | 文件 | 打开方式 | 用途 |
 |------|---------|------|
-| `dsh-<ver>-<arch>.fpk` | url（新标签页） | 桌面图标 → 浏览器新标签打开 |
-| `dsh-<ver>-iframe-<arch>.fpk` | iframe（桌面窗口内） | 桌面窗口内嵌打开（推荐） |
-| `dsh-dashboard-v<ver>.fpk` | iframe（桌面窗口微应用） | 伴生独立桌面管理面板窗口应用（`platform = all` 通用包，x86/ARM 共用） |
+| `dsh-<ver>-x86.fpk` | url（新标签页） | 桌面图标 → 浏览器新标签打开 |
+| `dsh-<ver>-iframe-x86.fpk` | iframe（桌面窗口内） | 桌面窗口内嵌打开（推荐） |
+| `dsh-dashboard-v<ver>.fpk` | iframe（桌面窗口微应用） | 伴生独立桌面管理面板窗口应用（`platform = all` 通用包） |
 
-`<arch>`：`x86`（Actions x86 路径 / 离线脚本）或 `arm`（Actions ARM 路径）。
-离线包含 `app/server/node_modules`（npm install 扁平自包含布局，无 symlink），安装免联网。
+当前仅构建并发布 `x86` 离线包。离线包含 `app/server/node_modules`（npm install 扁平自包含布局，无 symlink），安装免联网。
 
 ---
 
@@ -62,28 +61,24 @@
 
 ```bash
 # x86
-gh workflow run build-fpk.yml --ref main -f arch=x86
-# ARM (glibc 兼容模式默认开, manylinux_2_28 容器保证旧 glibc 可用)
-gh workflow run build-fpk.yml --ref main -f arch=arm
+gh workflow run build-fpk.yml --ref main
 # 临时指定上游 dsh 版本 (留空用 app/server/package.json 声明)
-gh workflow run build-fpk.yml -f arch=x86 -f dsh_version=0.1.2-rc.1
+gh workflow run build-fpk.yml -f dsh_version=0.1.2-rc.1
 ```
 
 ### 输入参数
 
 | 参数 | 说明 | 默认 |
 |------|------|------|
-| `arch` | `arm` / `x86`（每次一个架构，两个架构跑两次） | `arm` |
 | `dsh_version` | 覆盖 `@deepseek-ai/dsh` 版本；留空用 package.json | 空 |
-| `glibc_compat` | ARM 是否用 manylinux_2_28 容器构建（仅 arm 生效） | `true` |
 
 ### 流程与产物
 
-1. checkout → npm install（arm 走 manylinux 容器 / x86 runner 原生）
+1. checkout → npm install（x86 runner 原生）
 2. **注入本地补丁**（与离线脚本一致，见 §4）
 3. 下载 fnpack 1.2.1（飞牛官方，可 `FNPACK_URL` secret 覆盖）
 4. 移除 symlink（fnpack 不支持）→ 设置 `manifest.platform` → fnpack build × 2（url/iframe）
-5. 上传 artifacts：`dsh-fpk-<arch>-<sha>`（保留 14 天），Step Summary 有产物路径
+5. 上传 artifacts：`dsh-fpk-x86-<sha>`（保留 14 天），Step Summary 有产物路径
 
 下载：`gh run download <run-id> -n dsh-fpk-x86-<sha>` 或 Actions 页面。
 
@@ -101,7 +96,6 @@ webserver wildcard 校验；`cmd/main` 启动时还负责 `cordis.patch.yml`、`
 | 脚本 | 平台 | 说明 |
 |------|------|------|
 | `scripts/build-x86-offline.sh` | x86 NAS（如打包机 101） | clone 本仓库 → 准备 Node.js runtime → npm install → 补丁 → fnpack → 交付到应用中心扫描目录 |
-| `scripts/package-arm-offline.sh` + `scripts/build-arm-node-modules.sh` | ARM NAS / x86 交叉 | ARM node_modules 构建与打包（详见 [arm-build.md](arm-build.md)） |
 
 ```bash
 bash scripts/build-x86-offline.sh              # url + iframe 两个 fpk
@@ -158,7 +152,7 @@ bash scripts/build-x86-offline.sh              # url + iframe 两个 fpk
    **本地修复重发布**：直接改补丁/cmd 脚本 → CHANGELOG 顶部「未发布」段追加条目 → `manifest` 版本构建段 +1（如 `0.2.0-rc.2` → `0.2.0-rc.2.1`，见 §1 版本号策略）→ 重打包
 3. **补丁核对**：按 [upstream-sync-checklist.md](upstream-sync-checklist.md) 对每个补丁的目标模式做包内 grep
    （拉对应版本 tarball 验证，或装完后核）
-4. **提交推送** → 触发 Actions `build-fpk.yml`（x86；有 ARM 需求再跑 arm）
+4. **提交推送** → 触发 Actions `build-fpk.yml`（x86）
 5. **安装验证**：应用中心装 iframe 版 → 按 checklist §3 端到端验证（LAN API 200、设置页可读、
    polyfill/randomUUID 视版本）→ 写测试报告到 `test log.md`
 6. **发 Release**：传两个 fpk + 更新 README 徽章/版本表

@@ -2,7 +2,7 @@
 # Prepare the Node.js runtime bundled with the offline fpk.
 set -euo pipefail
 
-ARCH_IN="${1:?usage: prepare-node-runtime.sh <x86|arm> [destination]}"
+ARCH_IN="${1:-x86}"
 DEST="${2:-app/server/runtime}"
 NODE_VERSION="26.15.0"
 
@@ -14,15 +14,8 @@ case "${ARCH_IN}" in
     LIBATOMIC_SHA256="fbd4e154a6b444229ea002cc209df099209c0adc09102e5fd21239a3d2b55e2d"
     LIBATOMIC_PATH="usr/lib/x86_64-linux-gnu/libatomic.so.1.2.0"
     ;;
-  arm|arm64|aarch64)
-    NODE_ARCH="linux-arm64"
-    NODE_SHA256="9e5b85bcf94d014fa1790a3215f9d72974ad5832fa9f9b9459fa01d415fd30af"
-    LIBATOMIC_URL="https://deb.debian.org/debian/pool/main/g/gcc-12/libatomic1_12.2.0-14+deb12u1_arm64.deb"
-    LIBATOMIC_SHA256="1693aa13ce2b30d061a519fc28b77b9bab8c8e45804ced5969d99821e1bc2159"
-    LIBATOMIC_PATH="usr/lib/aarch64-linux-gnu/libatomic.so.1.2.0"
-    ;;
   *)
-    echo "ERROR: unsupported architecture: ${ARCH_IN}" >&2
+    echo "ERROR: unsupported architecture: ${ARCH_IN} (only x86 is supported)" >&2
     exit 1
     ;;
 esac

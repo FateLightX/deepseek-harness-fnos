@@ -4,38 +4,22 @@ name: Build dsh fpk (在线打包)
 on:
   workflow_dispatch:
     inputs:
-      arch:
-        description: '目标架构 (arm / x86)'
-        required: false
-        default: 'arm'
-        type: choice
-        options:
-          - arm
-          - x86
       dsh_version:
         description: '要安装的 @deepseek-ai/dsh 版本 (例如 0.3.0-rc.4; 留空用 package.json 声明)'
         required: false
         default: ''
-      glibc_compat:
-        description: 'ARM 版是否用 manylinux_2_28 容器保证旧 glibc 兼容 (仅 arm 生效)'
-        required: false
-        default: 'true'
-        type: choice
-        options:
-          - 'true'
-          - 'false'
       release_tag:
         description: '打包完成后自动上传 Release 资产的 tag (如 v0.1.7-rc.2; 留空则只产 artifacts)'
         required: false
         default: ''
 
 concurrency:
-  group: build-dsh-fpk-${{ github.ref }}-${{ inputs.arch }}
+  group: build-dsh-fpk-${{ github.ref }}-x86
   cancel-in-progress: true
 
 jobs:
   build-fpk:
-    runs-on: ${{ inputs.arch == 'arm' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 120
     permissions:
       contents: write
@@ -69,32 +53,23 @@ jobs:
           path: |
             ~/.cache/dsh-runtime
             ~/.cache/dsh-npm
-          key: dsh-build-${{ inputs.arch }}-node26.15.0-${{ hashFiles('app/server/package.json', 'app/server/package-lock.json') }}
+          key: dsh-x86-node26.15.0-deps-${{ hashFiles('app/server/package.json', 'app/server/package-lock.json') }}
           restore-keys: |
-            dsh-build-${{ inputs.arch }}-node26.15.0-
+            dsh-x86-node26.15.0-deps-
 
       - name: 准备内置 Node.js 26.15.0 运行时
-        env:
-          ARCH: ${{ inputs.arch }}
         run: |
           mkdir -p "$HOME/.cache/dsh-runtime" "$HOME/.cache/dsh-npm"
-          if [ "$ARCH" = "arm" ]; then
-            NODE_TAR="$HOME/.cache/dsh-runtime/node-v26.15.0-linux-arm64.tar.xz"
-            NODE_URL="https://nodejs.org/dist/v26.15.0/node-v26.15.0-linux-arm64.tar.xz"
-            LIBATOMIC_DEB="$HOME/.cache/dsh-runtime/libatomic1_12.2.0-14+deb12u1_arm64.deb"
-            LIBATOMIC_URL="https://deb.debian.org/debian/pool/main/g/gcc-12/libatomic1_12.2.0-14+deb12u1_arm64.deb"
-          else
-            NODE_TAR="$HOME/.cache/dsh-runtime/node-v26.15.0-linux-x64.tar.xz"
-            NODE_URL="https://nodejs.org/dist/v26.15.0/node-v26.15.0-linux-x64.tar.xz"
-            LIBATOMIC_DEB="$HOME/.cache/dsh-runtime/libatomic1_12.2.0-14+deb12u1_amd64.deb"
-            LIBATOMIC_URL="https://deb.debian.org/debian/pool/main/g/gcc-12/libatomic1_12.2.0-14+deb12u1_amd64.deb"
-          fi
+          NODE_TAR="$HOME/.cache/dsh-runtime/node-v26.15.0-linux-x64.tar.xz"
+          NODE_URL="https://nodejs.org/dist/v26.15.0/node-v26.15.0-linux-x64.tar.xz"
+          LIBATOMIC_DEB="$HOME/.cache/dsh-runtime/libatomic1_12.2.0-14+deb12u1_amd64.deb"
+          LIBATOMIC_URL="https://deb.debian.org/debian/pool/main/g/gcc-12/libatomic1_12.2.0-14+deb12u1_amd64.deb"
           [ -s "$NODE_TAR" ] || curl -fsSL --retry 3 --retry-delay 2 -o "$NODE_TAR" "$NODE_URL"
           [ -s "$LIBATOMIC_DEB" ] || curl -fsSL --retry 3 --retry-delay 2 -o "$LIBATOMIC_DEB" "$LIBATOMIC_URL"
           echo "NODE_RUNTIME_TARBALL=$NODE_TAR" >> "$GITHUB_ENV"
           echo "NPM_CACHE_DIR=$HOME/.cache/dsh-npm" >> "$GITHUB_ENV"
           NODE_RUNTIME_TARBALL="$NODE_TAR" LIBATOMIC_DEB="$LIBATOMIC_DEB" \
-            bash scripts/prepare-node-runtime.sh "$ARCH" app/server/runtime
+            bash scripts/prepare-node-runtime.sh x86 app/server/runtime
 
       # ── manifest 必需字段校验 ─────────────────────────────────────────
       # Node.js 26 完整内置于 fpk；fnOS 侧只保留 bunjs 依赖。
@@ -111,20 +86,7 @@ jobs:
           echo "manifest 校验通过:" && grep -E '^(appname|version|install_dep_apps)' manifest
 
       # ── 构建 node_modules ─────────────────────────────────────────────
-      - name: 构建 ARM64 node_modules (manylinux_2_28 容器, glibc 兼容)
-        if: inputs.arch == 'arm' && inputs.glibc_compat == 'true'
-        run: bash scripts/build-arm-node-modules.sh app/server
-
-      - name: 构建 ARM64 node_modules (runner 原生)
-        if: inputs.arch == 'arm' && inputs.glibc_compat != 'true'
-        run: |
-          cd app/server
-          npm install --cache="$NPM_CACHE_DIR" --registry=https://registry.npmjs.org/ --no-audit --no-fund
-          # 校验产物
-          find node_modules -name "*.node" -type f | head -3 | xargs -I{} file {} 2>/dev/null || true
-
       - name: 构建 x86_64 node_modules
-        if: inputs.arch == 'x86'
         run: |
           cd app/server
           npm install --cache="$NPM_CACHE_DIR" --registry=https://registry.npmjs.org/ --no-audit --no-fund
@@ -144,9 +106,7 @@ jobs:
           runtime/bin/npx --version
           runtime/bin/corepack --version
 
-      # ── 清理构建中间产物 (否则会被 fnpack 打进 fpk, ARM 包多 48MB) ──────
-      # build-arm-node-modules.sh 产出 node_modules-arm64.tar.gz 归档, node_modules
-      # 已解压就位后该归档仅为传输载体, 安装流程 (install_callback) 不引用
+      # ── 清理构建中间产物 (否则会被 fnpack 打进 fpk) ───────────────────
       - name: 移除 node_modules 构建归档
         run: rm -fv app/server/node_modules-*.tar.gz
 
@@ -192,11 +152,7 @@ jobs:
         env:
           FNPACK_VERSION: "1.2.1"
         run: |
-          if [ "${{ inputs.arch }}" = "arm" ]; then
-            FNPACK_BIN="fnpack-${FNPACK_VERSION}-linux-arm64"
-          else
-            FNPACK_BIN="fnpack-${FNPACK_VERSION}-linux-amd64"
-          fi
+          FNPACK_BIN="fnpack-${FNPACK_VERSION}-linux-amd64"
           curl -fsSL -o /usr/local/bin/fnpack "https://static2.fnnas.com/fnpack/${FNPACK_BIN}"
           chmod +x /usr/local/bin/fnpack
           # 支持环境变量覆盖 (用户可传自建 fnpack URL)
@@ -219,9 +175,9 @@ jobs:
       - name: 设置 manifest platform
         run: |
           if grep -qE '^platform[[:space:]]*=' manifest; then
-            sed -i "s/^platform[[:space:]]*=.*/platform               = ${{ inputs.arch }}/" manifest
+            sed -i "s/^platform[[:space:]]*=.*/platform               = x86/" manifest
           else
-            echo "platform               = ${{ inputs.arch }}" >> manifest
+            echo "platform               = x86" >> manifest
           fi
           grep -E '^(platform|appname|version)[[:space:]]*=' manifest
 
@@ -236,9 +192,9 @@ jobs:
           fnpack build -d .
           [ -f dsh.fpk ] || { echo "ERROR: fnpack build failed"; exit 1; }
           VERSION="$(grep -E '^version[[:space:]]*=' manifest | head -1 | sed 's/.*=//;s/[[:space:]]//g')"
-          mv dsh.fpk "dsh-${VERSION}-${{ inputs.arch }}.fpk"
-          ls -lh "dsh-${VERSION}-${{ inputs.arch }}.fpk"
-          echo "FPK_URL=$PWD/dsh-${VERSION}-${{ inputs.arch }}.fpk" >> "$GITHUB_ENV"
+          mv dsh.fpk "dsh-${VERSION}-x86.fpk"
+          ls -lh "dsh-${VERSION}-x86.fpk"
+          echo "FPK_URL=$PWD/dsh-${VERSION}-x86.fpk" >> "$GITHUB_ENV"
 
       - name: 打包 iframe 版 fpk
         run: |
@@ -251,9 +207,9 @@ jobs:
           fnpack build -d .
           [ -f dsh.fpk ] || { echo "ERROR: fnpack build iframe failed"; exit 1; }
           VERSION="$(grep -E '^version[[:space:]]*=' manifest | head -1 | sed 's/.*=//;s/[[:space:]]//g')"
-          mv dsh.fpk "dsh-${VERSION}-iframe-${{ inputs.arch }}.fpk"
-          ls -lh "dsh-${VERSION}-iframe-${{ inputs.arch }}.fpk"
-          echo "FPK_IFRAME=$PWD/dsh-${VERSION}-iframe-${{ inputs.arch }}.fpk" >> "$GITHUB_ENV"
+          mv dsh.fpk "dsh-${VERSION}-iframe-x86.fpk"
+          ls -lh "dsh-${VERSION}-iframe-x86.fpk"
+          echo "FPK_IFRAME=$PWD/dsh-${VERSION}-iframe-x86.fpk" >> "$GITHUB_ENV"
 
       # ── 打包伴生桌面应用 dsh-dashboard.fpk (通用跨平台架构) ──────────
       - name: 打包伴生桌面应用 (dsh-dashboard.fpk)
@@ -274,16 +230,16 @@ jobs:
       - name: Upload fpk artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: dsh-fpk-${{ inputs.arch }}-${{ github.sha }}
+          name: dsh-fpk-x86-${{ github.sha }}
           path: |
-            dsh-*-${{ inputs.arch }}.fpk
-            dsh-*-iframe-${{ inputs.arch }}.fpk
+            dsh-*-x86.fpk
+            dsh-*-iframe-x86.fpk
           if-no-files-found: error
           retention-days: 14
 
       # ── 自动上传 Release 资产 (release_tag 输入非空时) ────────────────
-      # 双架构两次 dispatch 各传自己的 2 个 fpk 到同一 Release; 同时附加上传
-      # 通用架构的伴生桌面微应用 dsh-dashboard-v*.fpk 到 Release 资产列表。
+      # 单次 dispatch 上传 2 个 x86 fpk; 同时附加上传通用架构的伴生桌面
+      # 微应用 dsh-dashboard-v*.fpk 到 Release 资产列表。
       # Release 不存在时创建 (generate-notes 占位, 发布者随后用正式 notes 覆盖 body)。
       # --clobber 幂等: 同名资产覆盖, 重跑安全。
       - name: 自动上传 Release 资产
@@ -291,7 +247,6 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ inputs.release_tag }}
-          ARCH: ${{ inputs.arch }}
         run: |
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
             || gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
@@ -307,12 +262,12 @@ jobs:
           if ! grep -q "Full Changelog" <<<"$BODY"; then
             echo "WARN: Release $TAG 的 body 缺 Full Changelog 链接 (compare/commits) -- 发布者整理 notes 时请保留" >> "$GITHUB_STEP_SUMMARY"
           fi
-          echo "## 📦 已自动上传 Release 资产 → \`$TAG\` (${ARCH} + ${DASH_NAME})" >> "$GITHUB_STEP_SUMMARY"
+          echo "## 📦 已自动上传 Release 资产 → \`$TAG\` (x86 + ${DASH_NAME})" >> "$GITHUB_STEP_SUMMARY"
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name'
 
       - name: Summary
         run: |
-          echo "## ✅ dsh fpk 打包完成 (${{ inputs.arch }})" >> "$GITHUB_STEP_SUMMARY"
+          echo "## ✅ dsh fpk 打包完成 (x86)" >> "$GITHUB_STEP_SUMMARY"
           echo "- URL 版: \`$FPK_URL\`" >> "$GITHUB_STEP_SUMMARY"
           echo "- IFRAME 版: \`$FPK_IFRAME\`" >> "$GITHUB_STEP_SUMMARY"
           echo "- 下载 artifacts 或查看本步 Summary" >> "$GITHUB_STEP_SUMMARY"

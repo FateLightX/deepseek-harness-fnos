@@ -8,7 +8,7 @@
 
 [![Release](https://img.shields.io/github/v/release/FateLightX/deepseek-harness-fnos?label=%E7%89%88%E6%9C%AC&color=2563eb)](https://github.com/FateLightX/deepseek-harness-fnos/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/FateLightX/deepseek-harness-fnos/total?label=%E4%B8%8B%E8%BD%BD&color=16a34a)](https://github.com/FateLightX/deepseek-harness-fnos/releases)
-[![Platform](https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-%E9%A3%9E%E7%89%9B%20fnOS%20%28x86%20%7C%20ARM%29-6b7280)](#下载)
+[![Platform](https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-%E9%A3%9E%E7%89%9B%20fnOS%20%28x86%29-6b7280)](#下载)
 [![Upstream dsh](https://img.shields.io/github/package-json/dependency-version/FateLightX/deepseek-harness-fnos/@deepseek-ai/dsh?filename=app%2Fserver%2Fpackage.json&label=%E4%B8%8A%E6%B8%B8%20dsh&color=4d6bfe)](https://github.com/deepseek-ai/deepseek-harness)
 [![Node](https://img.shields.io/badge/Node.js-26.15.0%20built--in-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
 [![License](https://img.shields.io/github/license/FateLightX/deepseek-harness-fnos?label=%E8%AE%B8%E5%8F%AF&color=f59e0b)](LICENSE)
@@ -21,19 +21,17 @@
 
 ## 下载
 
-从 [**Releases**](https://github.com/FateLightX/deepseek-harness-fnos/releases/latest) 下载对应架构的 fpk：
+从 [**Releases**](https://github.com/FateLightX/deepseek-harness-fnos/releases/latest) 下载 x86 fpk：
 
 | 架构 | 文件 | 说明 |
 | --- | --- | --- |
 | x86 | `dsh-<版本>-iframe-x86.fpk` | **推荐**：fnOS 桌面窗口内打开 |
 | x86 | `dsh-<版本>-x86.fpk` | 桌面图标在浏览器新标签页打开 |
-| ARM | `dsh-<版本>-iframe-arm.fpk` | **推荐**：fnOS 桌面窗口内打开 |
-| ARM | `dsh-<版本>-arm.fpk` | 桌面图标在浏览器新标签页打开 |
 
 > 版本号格式为「上游 `@deepseek-ai/dsh` 发行版 + 纯数字本地构建段」（如 `0.3.0-rc.4`、`0.3.0-rc.4.1`）。上游升级时对齐上游号，纯本地修复重发布时构建段递增，保证每个 fpk 版本号唯一且严格递增 —— 同号重打包会被 fnOS 判「已安装」静默跳过。详见 [docs/packaging-fpk.md](docs/packaging-fpk.md)。
-> 全部为**离线包**（内置对应架构的 `node_modules`、官方 Node.js `26.15.0`、`libatomic.so.1` 与 corepack），安装时无需联网拉取 dsh；0.3 依赖树更大，单个 fpk 会明显大于旧版。0.1.7 起 fpk 超过 Gitee 附件 100 MB 上限，**安装包只在 GitHub Release 提供**。
+> 全部为**x86 离线包**（内置 x86_64 `node_modules`、官方 Node.js `26.15.0`、`libatomic.so.1` 与 corepack），安装时无需联网拉取 dsh；0.3 依赖树更大，单个 fpk 会明显大于旧版。0.1.7 起 fpk 超过 Gitee 附件 100 MB 上限，**安装包只在 GitHub Release 提供**。
 > 依赖应用：只声明 **bunjs**（manifest `install_dep_apps = bunjs`）。Node.js 26.15.0、npm、npx、corepack 与 libatomic 全部随 fpk 内置，不再依赖或安装 fnOS `nodejs_v24`。
-> ARM 版在 `manylinux_2_28` 容器中编译原生模块，要求系统 glibc ≥ 2.28（fnOS ARM 设备为 Debian 12 / glibc 2.36）。
+> 当前仅提供 x86_64 离线安装包，构建与发布流程均为 x86。
 
 ## 架构
 
@@ -50,7 +48,7 @@
 
 **离线自托管**
 - **安装免联网**：`@deepseek-ai/dsh`、`node_modules`、官方 Node.js `26.15.0`、`libatomic.so.1` 与 corepack 随 fpk 内置；只有离线包缺失时才回退到在线 `npm install`（单线程 + 512 MB 堆，照顾 1 GB 内存的小设备）
-- **双架构**：x86 与 ARM 各出 iframe / url 两个变体，均由 GitHub Actions 在线打包
+- **x86 离线包**：GitHub Actions 在线产出 iframe / url 两个变体，安装免联网
 - **常驻服务**：以应用专属账号 `dsh` 运行（`run-as: package`），由 `cmd/main` 管理 start / stop / status / restart
 
 **访问与安全**
@@ -76,7 +74,7 @@
 
 ### 安装
 
-1. 从 [Releases](https://github.com/FateLightX/deepseek-harness-fnos/releases/latest) 下载对应架构的 fpk（推荐 `iframe` 变体），在 fnOS 应用中心选择**手动安装**
+1. 从 [Releases](https://github.com/FateLightX/deepseek-harness-fnos/releases/latest) 下载 x86 fpk（推荐 `iframe` 变体），在 fnOS 应用中心选择**手动安装**
 2. 安装向导（所有项都可留空，之后再配）：
 
    | 字段 | 说明 |
@@ -158,7 +156,7 @@ sudo chmod 440 /etc/sudoers.d/dsh-hotfix
 由于 fnOS 架构限制每个 fpk 安装包仅允许注册一个桌面启动图标（`desktop_applaunchname`），为了让用户在飞牛桌面上拥有独立的 **DSH 管理面板** 快捷窗口（类似 [Hermes Agent](https://github.com/techysy/hermes-dashboard-fnos)），本项目提供了独立的伴生桌面窗口应用：
 
 - **应用标识**：`dsh-dashboard`（桌面名称「**DSH 管理面板**」）
-- **通用架构**：纯 Python 标准库网关代理，跨平台兼容（`platform = all`，单个 fpk 支持 x86_64 与 ARM64）
+- **通用架构**：纯 Python 标准库网关代理，`platform = all`
 - **网关集成**：支持 fnOS 统一网关（`microApp: true`）与 DDNS 远程访问，自动将路径重写与 Host 回环映射，透明代理至本机 `127.0.0.1:28001`
 - **独立维护**：源码位于本仓库 `dashboard-app/` 目录，由独立的 GitHub Actions 工作流（`.github/workflows/build-dashboard-app.yml`）按需手动打包，无需频繁与上游 dsh 同步
 
@@ -274,9 +272,9 @@ deepseek-harness-fnos/
 │   └── manifest · VERSION       dsh-dashboard 应用清单与版本
 ├── config/                      privilege（run-as package）· resource（data-share 声明）
 ├── wizard/                      install（安装向导）· config（应用设置页）
-├── scripts/                     离线打包、ARM node_modules 构建、补丁注入、401 热修、Release 通知、临时测试脚本
+├── scripts/                     离线打包、补丁注入、401 热修、Release 通知、临时测试脚本
 ├── docs/                        打包 / 访问 / 回环限制 / Node 环境 / 上游同步文档，forum-templates/ 论坛发帖模板
-├── .github/workflows/           build-fpk.yml（在线打包 + 上传 Release）· build-arm-node-modules.yml
+├── .github/workflows/           build-fpk.yml（x86 在线打包 + 上传 Release）· build-dashboard-app.yml
 ├── manifest · VERSION           fpk 清单与版本号
 ├── ICON.PNG · ICON_256.PNG      应用图标
 ├── CHANGELOG.md · test log.md   更新日志 / 各版本测试报告
@@ -288,13 +286,13 @@ deepseek-harness-fnos/
 
 两条打包路径产出一致的 fpk（url 版 + iframe 版），详见 [docs/packaging-fpk.md](docs/packaging-fpk.md)。
 
-**GitHub Actions 在线打包（推荐）**：`build-fpk.yml`，手动触发，每次一个架构
+**GitHub Actions 在线打包（推荐）**：`build-fpk.yml`，手动触发，仅构建 x86
 
 ```bash
-gh workflow run build-fpk.yml --ref main -f arch=x86     # 或 -f arch=arm（默认 arm）
+gh workflow run build-fpk.yml --ref main
 gh run watch                                             # 产物: gh run download <run-id>
 # 打包完成后直接上传到 Release（不存在则创建，同名资产覆盖）
-gh workflow run build-fpk.yml -f arch=x86 -f release_tag=v0.3.0-rc.4
+gh workflow run build-fpk.yml -f release_tag=v0.3.0-rc.4
 ```
 
 **伴生管理面板窗口应用在线打包**：`build-dashboard-app.yml`，按需手动触发
@@ -307,18 +305,15 @@ gh workflow run build-dashboard-app.yml -f release_tag=v0.3.0-rc.4
 
 | 输入 | 说明 | 默认 |
 | --- | --- | --- |
-| `arch` | `arm` / `x86` | `arm` |
 | `dsh_version` | 临时覆盖 `@deepseek-ai/dsh` 版本；留空用 `app/server/package.json` | 空 |
-| `glibc_compat` | ARM 是否在 `manylinux_2_28` 容器内构建（仅 arm 生效） | `true` |
 | `release_tag` | 打包后自动上传 fpk 到该 tag 的 Release；留空只产出 artifacts（保留 14 天） | 空 |
 
 流程：校验 manifest 必需字段（`install_dep_apps = bunjs`、`appname = dsh`、`version`）→ 准备内置 Node.js 26.15.0 → npm install + corepack runtime 同步 → 应用 runtime / crypto / settings 补丁（未命中即失败）→ 下载 fnpack 1.2.1 → 删除 symlink（fnpack 不支持）→ 设置 `manifest.platform` → 打 url / iframe 两个 fpk。
 
-**离线脚本**（NAS 本机；ARM 见 [docs/arm-build.md](docs/arm-build.md)）：
+**离线脚本**（NAS 本机）：
 
 ```bash
 bash scripts/build-x86-offline.sh                                  # x86：url + iframe，交付到应用中心扫描目录
-bash scripts/package-arm-offline.sh node_modules-arm64-<sha>.tar.gz  # ARM：用 build-arm-node-modules.yml 产出的 node_modules 打包
 ```
 
 依赖 curl、xz、fnpack、python3；Node.js 运行时由脚本自动下载并校验 SHA-256。fnpack 1.2.4 拒绝 `-rc` 版本号，`build-x86-offline.sh` 检测到本机 fnpack 不是 1.2.1 时会临时下载 1.2.1 并放到 PATH 前部。
@@ -340,7 +335,7 @@ bash scripts/package-arm-offline.sh node_modules-arm64-<sha>.tar.gz  # ARM：用
 
 1. 更新 `app/server/package.json` 并 `npm install --package-lock-only` 同步 lock
 2. 更新 `VERSION`、`manifest`（version / desc / changelog）、`CHANGELOG.md`
-3. x86 与 arm 各触发一次 `build-fpk.yml` 并传同一个 `release_tag`；再用正式说明（如 `release-<版本>/notes.md`）替换自动生成的 Release 正文。Release 不勾选 prerelease，保证 `/releases/latest` 可用
+3. 触发一次 `build-fpk.yml` 并传 `release_tag`；再用正式说明（如 `release-<版本>/notes.md`）替换自动生成的 Release 正文。Release 不勾选 prerelease，保证 `/releases/latest` 可用
 
 **测试脚本**：`scripts/test_polyfill_header.js`、`scripts/test_lan_browser.py` 是针对特定环境的手工验证脚本（需已安装的 `node_modules` / 本地 Chrome 远程调试及写死的局域网 IP），不是自动化测试套件；各版本的装机测试记录在 [test log.md](test%20log.md)。
 
@@ -352,7 +347,6 @@ bash scripts/package-arm-offline.sh node_modules-arm64-<sha>.tar.gz  # ARM：用
 - [同步上游后检查清单](docs/upstream-sync-checklist.md) — 每次同步上游 / 重装后验证本地补丁是否还在
 - [访问与网关](docs/dsh-access-and-gateway.md) — 访问入口、统一网关 `/app/dsh` 不可行的调查
 - [回环限制详解](docs/dsh-loopback-restriction.md) — 信任围栏 / trusted-host / settings host-mode
-- [ARM 打包](docs/arm-build.md)
 - [dsh Node.js 自托管](docs/dsh-nodejs.md) — node / npm 基础接入
 - [dsh Agent 命令兼容矩阵](docs/dsh-nodejs-commands.md) — node / npm / npx / pnpm / yarn / bun / corepack 完整命令与数据区配置
 - [语音输入插件兼容指南](docs/dsh-voice-input.md) — 官方 SenseVoice 语音输入安装、模型代理 / 离线部署、麦克风安全上下文与局域网方案
@@ -371,7 +365,6 @@ bash scripts/package-arm-offline.sh node_modules-arm64-<sha>.tar.gz  # ARM：用
   curl -sL https://raw.githubusercontent.com/FateLightX/deepseek-harness-fnos/main/scripts/fix-browser-auth-401.sh | sudo bash
   ```
 - 面板「安装更新」需要一次性 sudo 授权；一键下载固定取 iframe 变体
-- ARM 版与 x86 同一套打包流程，但作者未在 ARM 实机上做自动化测试；原生模块要求 glibc ≥ 2.28
 - 离线包缺失而回退在线安装时会优先使用包内 Node.js；如 node-pty 等原生模块需要重编译，还需 `sudo apt install -y build-essential`
 
 ## 贡献者致谢
