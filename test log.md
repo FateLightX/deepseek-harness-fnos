@@ -2,6 +2,23 @@
 
 > 记录开发/测试迭代的历史更新详情。正式功能点聚合见 `CHANGELOG.md`。
 
+## 0.3.0-rc.4.1 (2026-12-21)
+
+> 上游 `@deepseek-ai/dsh` 仍为 `0.3.0-rc.4`；本地修复重发布（构建段 +1）。包含 `/app/dsh` 白屏修复、代理/面板性能安全加固与仅 x86 打包。
+
+### 本机验证
+
+| 检查项 | 结果 |
+|--------|------|
+| `<base>` 修复 | ✅ `_rewrite_html()` 将上游 `<base href="./">` 替换为 `<base href="/app/dsh/">`，不再保留裸斜杠相对解析 |
+| fetch/XHR 垫片 | ✅ `/plugins/` 与 `/api/` 绝对根路径均补 `/app/dsh` 前缀 |
+| 网关回归 | ✅ 本地 Unix socket 模拟 `/app/dsh`：HTML 200、`<base href="/app/dsh/">`、`/app/dsh/assets/...` / `/app/dsh/plugins/...` / `/app/dsh/api/...` 均 200，错误根路径 `/app/...` 404 |
+| 脚本静态检查 | ✅ `bash -n scripts/prepare-node-runtime.sh scripts/build-x86-offline.sh`、`actionlint build-fpk.yml build-dashboard-app.yml`、`git diff --check` 全部通过 |
+| 打包入口 | ✅ ARM workflow / 脚本 / 文档已删除；`build-fpk.yml` 固定 x86，`prepare-node-runtime.sh` 仅接受 x86 |
+| Actions artifact | ✅ 旧提交 `7cca3f1` 的 x86 run `50706281977` success（`dsh-fpk-x86-7cca3f157b17b5105fb78126dcdc237e2eba2aec`） |
+
+> 本次 `0.3.0-rc.4.1` Release 由包含上述本地修复的提交重新构建发布。
+
 ## 0.3.0-rc.4 (2026-12-18)
 
 > 升级上游 `@deepseek-ai/dsh@0.3.0-rc.4`（Bash 工具 `description` 可选兼容）；保留 CUA 默认启用与 `0.3.0-rc.2.1` 安全加固。本机完成依赖、补丁与 web smoke，GitHub Actions 双架构构建成功并发布；本地 `release-0.3.0-rc.3` 说明目录已删除。

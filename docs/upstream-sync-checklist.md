@@ -88,7 +88,7 @@ curl -s -o /dev/null -w '%{http_code}\n' -m 5 \
 ```bash
 grep '^version' manifest                    # fpk 版本
 grep '"version"' app/server/node_modules/@deepseek-ai/dsh/package.json   # 上游 dsh 版本
-# 二者应一致 (如 0.3.0-rc.4)
+# 二者应一致 (如 0.3.0-rc.4.1)
 ```
 
 ## 常见坑

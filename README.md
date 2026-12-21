@@ -108,7 +108,7 @@
 
 > 统一网关细节与打通过程见 [docs/dsh-access-and-gateway.md](docs/dsh-access-and-gateway.md)。远程场景推荐网关入口；28000 直连入口保留。
 
-**安全机制**（0.3.0-rc.4 现状，补丁均为幂等，每次启动 / 安装时自动检查）：
+**安全机制**（0.3.0-rc.4.1 现状，补丁均为幂等，每次启动 / 安装时自动检查）：
 
 | 机制 | 实现 | 说明 |
 | --- | --- | --- |
@@ -292,7 +292,7 @@ deepseek-harness-fnos/
 gh workflow run build-fpk.yml --ref main
 gh run watch                                             # 产物: gh run download <run-id>
 # 打包完成后直接上传到 Release（不存在则创建，同名资产覆盖）
-gh workflow run build-fpk.yml -f release_tag=v0.3.0-rc.4
+gh workflow run build-fpk.yml -f release_tag=v0.3.0-rc.4.1
 ```
 
 **伴生管理面板窗口应用在线打包**：`build-dashboard-app.yml`，按需手动触发
@@ -300,7 +300,7 @@ gh workflow run build-fpk.yml -f release_tag=v0.3.0-rc.4
 ```bash
 gh workflow run build-dashboard-app.yml --ref main
 # 可选：把 fpk 作为附加产物挂到 dsh 主应用已有的 Release 上（伴生应用不单独打 tag）
-gh workflow run build-dashboard-app.yml -f release_tag=v0.3.0-rc.4
+gh workflow run build-dashboard-app.yml -f release_tag=v0.3.0-rc.4.1
 ```
 
 | 输入 | 说明 | 默认 |
@@ -318,7 +318,7 @@ bash scripts/build-x86-offline.sh                                  # x86：url +
 
 依赖 curl、xz、fnpack、python3；Node.js 运行时由脚本自动下载并校验 SHA-256。fnpack 1.2.4 拒绝 `-rc` 版本号，`build-x86-offline.sh` 检测到本机 fnpack 不是 1.2.1 时会临时下载 1.2.1 并放到 PATH 前部。
 
-**版本号策略**：`manifest.version` 始终等于所打包的上游版本；本地补丁 / 修复不改版本号，同版本重新打包并记入 CHANGELOG 对应条目。
+**版本号策略**：`manifest.version` = 上游版本 + 纯数字构建段；上游升级时对齐上游号，本地补丁 / 修复重发布时构建段 +1（如 `0.3.0-rc.4` → `0.3.0-rc.4.1`），避免 fnOS 同号跳过。
 
 **本地补丁**（同步上游后必须逐项核对，见 [docs/upstream-sync-checklist.md](docs/upstream-sync-checklist.md)）：
 

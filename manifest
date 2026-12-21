@@ -1,8 +1,8 @@
 appname               = dsh
-version               = 0.3.0-rc.4
+version               = 0.3.0-rc.4.1
 display_name          = DeepSeek Harness
 desc                  = DeepSeek Harness 自托管版 — 基于 @deepseek-ai/dsh v0.3.0-rc.4，内置 Node.js 26.15.0，局域网直连 NAS_IP:28000，管理面板 :28001
-changelog             = v0.3.0-rc.4: 对齐上游 0.3.0-rc.4；Bash 工具执行支持省略 description 参数，保留 CUA 默认启用、管理面板跨站围栏、网关代理与热安装安全加固
+changelog             = v0.3.0-rc.4.1: 本地修复重发布 — 网关 /app/dsh 固定 <base> 与 API 前缀，修复白屏；移除 ARM 打包仅保留 x86；改进长连接代理、配置与日志缓存、磁盘占用异步统计
 platform              = x86
 source                = thirdparty
 maintainer            = deepseek-ai

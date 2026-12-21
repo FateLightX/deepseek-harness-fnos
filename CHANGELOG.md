@@ -1,5 +1,17 @@
 # CHANGELOG
 
+## 🚀 0.3.0-rc.4.1 (2026-12-21)
+
+> 上游 `@deepseek-ai/dsh` 仍为 **0.3.0-rc.4**；本版为本地修复重发布，按纯数字构建段递增，仅提供 x86 离线包。
+
+### 🔧 本地修复
+
+- **网关 `/app/dsh` 白屏修复**：上游 0.2.2+ 的 HTML 自带 `<base href="./">`。代理现在会把已有 `<base>` 替换为 `<base href="/app/dsh/">`（不再只在缺失时注入），并将 fetch/XHR 的网关前缀垫片从 `/plugins/` 扩展到 `/api/`，无尾斜杠 `/app/dsh` 与带尾斜杠 `/app/dsh/` 均可正常解析资源与 API。
+- **仅保留 x86 打包**：移除 ARM 专用 workflow、构建/离线打包脚本与文档；`build-fpk.yml` 固定 `ubuntu-24.04`、x86 Node runtime 与 `fnpack-linux-amd64`，`prepare-node-runtime.sh` 只接受 x86。
+- **网关代理加固**：`cmd/proxy.py` 增加 HTTP/1.1 Keep-Alive 连接池、流式 chunked 请求体、SSE/大响应流式转发、gzip HTML 解压重写、单线程 selectors WebSocket 中继与 300 秒后端超时；`dashboard-app/cmd/proxy.py` 同步增加连接池、流式转发与超时处理。
+- **运行时与面板**：限制配置/日志缓存刷新，异步读取日志和统计磁盘占用，支持 IPv6 Host 与跨站写请求围栏，凭据配置统一落数据区，`cmd/main` 停服改为 TERM→KILL 并加强 `hot-apply` 归档路径校验。
+- **打包细节**：新增 `scripts/prune-fpk-bloat.sh` 裁剪文档、类型声明与 sourcemap，减小 fpk 体积。
+
 ## 🚀 0.3.0-rc.4 (2026-12-18)
 
 > 升级上游 `@deepseek-ai/dsh` 至 **0.3.0-rc.4**。本版主要提升 Bash 工具参数兼容性，并同步发布版本与依赖；Node.js 26.15.0 运行时、CUA 默认启用及 `0.3.0-rc.2.1` 的安全加固均保留。

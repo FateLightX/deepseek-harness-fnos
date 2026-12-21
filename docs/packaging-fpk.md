@@ -124,7 +124,7 @@ bash scripts/build-x86-offline.sh              # url + iframe 两个 fpk
 > 同步上游后**必须**逐项核对（详见 [upstream-sync-checklist.md](upstream-sync-checklist.md)），
 > npm install 会覆盖 node_modules 冲掉全部补丁。
 
-| # | 补丁 | 脚本 | 0.3.0-rc.4 适用性 |
+| # | 补丁 | 脚本 | 0.3.0-rc.4.1 适用性 |
 |---|------|------|------------------|
 | 1 | Authentication Provider 放行 → `dsh-host-authentication-token/lib/index.js` | `cmd/patch_runtime_compat.js` | ✅ **必需**；0.3 已移除旧 `isAuthenticated` 锚点 |
 | 2 | 附件持久化边界 → `dsh-attachment-local/lib/index.js` | `cmd/patch_runtime_compat.js` | ✅ **必需**（issue #9） |
