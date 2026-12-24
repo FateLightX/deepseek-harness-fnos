@@ -1,42 +1,4 @@
 #!/bin/bash
-# uninstall_init — 卸载前停止 dsh + proxy 进程
+# 卸载前按本应用的 PID 和命令行停止网关、控制台及 dsh。
 set -uo pipefail
-APP_NAME="${TRIM_APPNAME:-dsh}"
-APP_DIR="${TRIM_APPDEST:-/var/apps/${APP_NAME}}"
-APP_VOL=""
-if [ -n "${TRIM_PKGVAR:-}" ]; then
-    DATA_DIR="${TRIM_PKGVAR}"
-else
-    if [ -L "${APP_DIR}/home" ]; then
-        APP_HOME="$(readlink -f "${APP_DIR}/home")"
-        APP_VOL="$(printf '%s' "${APP_HOME}" | sed -n 's#^\(/vol[^/]*\)/.*#\1#p')"
-    fi
-    if [ -z "${APP_VOL}" ]; then
-        APP_VOL="$(printf '%s' "${APP_DIR}" | sed -n 's#^\(/vol[^/]*\)/.*#\1#p')"
-    fi
-    if [ -n "${APP_VOL}" ]; then
-        DATA_DIR="${APP_VOL}/@appdata/${APP_NAME}"
-    else
-        DATA_DIR="${APP_DIR}/var"
-    fi
-fi
-# APP_VOL 由 APP_DIR 提取 (同卷), 不写死 /vol4
-
-# 停 proxy
-if [ -f "${DATA_DIR}/proxy.pid" ]; then
-    PID=$(cat "${DATA_DIR}/proxy.pid")
-    kill "${PID}" 2>/dev/null || true
-    rm -f "${DATA_DIR}/proxy.pid"
-fi
-# 停 dsh web
-if [ -f "${DATA_DIR}/dsh.pid" ]; then
-    PID=$(cat "${DATA_DIR}/dsh.pid")
-    kill "${PID}" 2>/dev/null || true
-    sleep 2
-    kill -9 "${PID}" 2>/dev/null || true
-    rm -f "${DATA_DIR}/dsh.pid"
-fi
-# 兜底清理 dsh 进程
-pkill -f "dsh web" 2>/dev/null || true
-pkill -f "${DATA_DIR}/dsh_home" 2>/dev/null || true
-exit 0
+bash "$(dirname "$0")/main" stop

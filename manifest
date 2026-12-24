@@ -1,8 +1,8 @@
 appname               = dsh
-version               = 1.0.0
+version               = 1.0.1
 display_name          = DeepSeek Harness
-desc                  = DeepSeek Harness 自托管版 — 使用 fnOS nodejs_v26，CI 预构建 dsh payload，局域网直连 NAS_IP:28000，管理面板 :28001
-changelog             = v1.0.0: 稳定 FPK 改用 fnOS Node.js 26；CI 生成可校验 dsh payload；迁移当前版本至数据区；在线更新具备校验和回滚
+desc                  = 通过 fnOS 桌面控制台管理 DeepSeek Harness，在浏览器访问 /app/dsh。支持在线安装、更新和回滚 dsh。
+changelog             = 亮色控制台，统一使用 /app/dsh 入口，支持配置 GitHub 令牌检查更新。
 platform              = x86
 source                = thirdparty
 maintainer            = deepseek-ai

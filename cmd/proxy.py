@@ -1,30 +1,35 @@
 #!/usr/bin/env python3
 """dsh fnOS 统一网关代理.
 
-监听 Unix socket (${TRIM_APPDEST}/target/app.sock, 由 fnOS 统一网关转发),
+监听 Unix socket (/var/apps/dsh/target/app.sock, 由 fnOS 统一网关转发),
 把 HTTP/WebSocket 请求反向代理到 127.0.0.1:DSH_PORT (dsh web).
 
-说明: dsh web 现经 cordis.patch.yml 覆盖 webserver 绑 0.0.0.0:DSH_PORT,
-局域网/Tailscale 可直接访问 NAS_IP:DSH_PORT; 本代理是可选的第二条入口,
-供经 fnOS 官方统一网关 /app/dsh → app.sock → 本代理 → 127.0.0.1:dsh 访问.
+同一个 /app/dsh 根据文档请求的目标选择桌面控制台或 dsh 网页。
+控制台只通过应用数据区的 console.sock 提供服务。
 
 重写 Host 头为 127.0.0.1:DSH_PORT, 规避 dsh web 的 browser-trust fence
 (它检查 Host 防 DNS rebinding; 只信任回环地址和 --trusted-host).
 """
+import errno
 import gzip
 import http.client
 import os
 import queue
 import re
 import selectors
+import signal
 import socket
+import stat
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 DSH_PORT = int(os.environ.get("DSH_PORT", "28000"))
 SOCK_PATH = os.environ.get("SOCK_PATH", "/tmp/dsh_app.sock")
 BACKEND = ("127.0.0.1", DSH_PORT)
-DASHBOARD = ("127.0.0.1", int(os.environ.get("DASH_PORT", "28001")))
+DATA_DIR = os.environ.get('DATA_DIR', '/var/apps/dsh/var')
+DASH_SOCKET = os.path.join(DATA_DIR, 'console.sock')
+DSH_JS = os.path.join(DATA_DIR, 'releases/current/server/node_modules/@deepseek-ai/dsh/lib/bin.js')
+CONSOLE_PREFIX = '/_console/'
 # 后端 HTTP 超时 (覆盖长耗时工具调用 / 插件安装 / SSE 首字节)
 BACKEND_TIMEOUT = int(os.environ.get("PROXY_TIMEOUT", "300"))
 # 非 HTML 静态资源后缀: 允许透传客户端 Accept-Encoding 压缩流, 降低公网 FN Connect 传输体积
@@ -244,7 +249,7 @@ def _rewrite_html(data: bytes) -> bytes:
             )
     # 部分插件前端用绝对路径 fetch('/plugins/...') / fetch('/api/...') 发请求;
     # 在 /app/dsh 子路径入口下浏览器会解析到 fnOS 站点根 (issue #19). 把这类请求
-    # 补上网关前缀, 经本代理剥前缀后仍命中后端路由; 直连 :28000 不受影响.
+    # 补上网关前缀, 经本代理剥前缀后仍命中后端路由。
     shim = (
         '<script>(function(){var P=' + repr(GATEWAY_PREFIX) + ';'
         'function f(u){if(typeof u!=="string"||u.charAt(0)!=="/"||u.charAt(1)==="/"||u.indexOf(P+"/")===0)return u;'
@@ -283,35 +288,99 @@ class Handler(BaseHTTPRequestHandler):
             conn.endheaders()
         return conn.getresponse()
 
+    def _console(self, path):
+        route = path.partition('?')[0]
+        reads = {'/', '/api/status', '/api/dsh/update/check', '/api/dsh/update/state'}
+        writes = {'/api/dsh/update', '/api/dsh/rollback', '/api/dsh/update/stop', '/api/dsh/restart'}
+        if self.headers.get('Upgrade'):
+            return self.send_error(400)
+        headers = {'Host': 'localhost', 'X-DSH-Console': '1', 'Connection': 'close'}
+        body = None
+        if self.command in ('GET', 'HEAD'):
+            if route not in reads and not re.fullmatch(r'/assets/[a-zA-Z0-9_.-]+', route):
+                return self.send_error(404)
+        elif self.command == 'POST' and route in writes:
+            if self.headers.get('Sec-Fetch-Site', 'same-origin') != 'same-origin' or self.headers.get('X-DSH-Console') != '1':
+                return self.send_error(403)
+            if self.headers.get_content_type() != 'application/json':
+                return self.send_error(415)
+            length = self.headers.get('Content-Length', '')
+            if not length.isdigit() or self.headers.get('Transfer-Encoding'):
+                return self.send_error(411)
+            if int(length) > 4096:
+                return self.send_error(413)
+            body = self._read_exact(int(length))
+            if len(body) != int(length):
+                return self.send_error(400)
+            headers['Content-Type'] = 'application/json'
+        else:
+            return self.send_error(405)
+
+        # 单次 Unix 连接只传递明确允许的头，不进入 dsh 的 TCP 连接池。
+        conn = http.client.HTTPConnection('localhost', timeout=BACKEND_TIMEOUT)
+        try:
+            conn.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            conn.sock.settimeout(BACKEND_TIMEOUT)
+            conn.sock.connect(DASH_SOCKET)
+            conn.request(self.command, path, body=body, headers=headers)
+            response = conn.getresponse()
+            data = response.read()
+            self.send_response(response.status)
+            self.send_header('Content-Type', response.getheader('Content-Type', 'application/octet-stream'))
+            self.send_header('Content-Length', response.getheader('Content-Length', str(len(data))))
+            self.send_header('Cache-Control', 'no-store')
+            self.end_headers()
+            if data:
+                self.wfile.write(data)
+        finally:
+            conn.close()
+
+    def _document(self, path):
+        destination = self.headers.get('Sec-Fetch-Dest')
+        view = self.headers.get('X-DSH-View')
+        if destination in ('iframe', 'frame') or view == 'iframe' or not os.path.isfile(DSH_JS):
+            return self._console('/')
+        if not destination and self.command == 'GET':
+            # 局域网 HTTP 下浏览器可能省略 Fetch Metadata。在同一地址识别嵌入窗口。
+            if not view and 'text/html' in self.headers.get('Accept', ''):
+                data = b'''<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<title>DeepSeek Harness</title></head><body><script>
+fetch(location.href, {headers: {'X-DSH-View': self === top ? 'web' : 'iframe'}, cache: 'no-store'})
+  .then(response => {
+    if (!response.ok || !response.headers.get('content-type')?.includes('text/html')) throw Error();
+    return response.text();
+  })
+  .then(html => { document.open(); document.write(html); document.close(); })
+  .catch(() => { document.body.textContent = 'DeepSeek Harness unavailable'; });
+</script></body></html>'''
+                self.send_response(200)
+                self.send_header('Cache-Control', 'no-store')
+                self.send_header('Content-Type', 'text/html; charset=utf-8')
+                self.send_header('Content-Length', str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
+        return self._web(path)
+
     def _proxy(self):
-        """把请求转发到后端 127.0.0.1:DSH_PORT."""
+        path = _strip_gateway_prefix(self.path, GATEWAY_PREFIX)
+        route = path.partition('?')[0]
+        try:
+            if route == '/' and self.command in ('GET', 'HEAD') and not self.headers.get('Upgrade'):
+                return self._document(path)
+            if route in ('/console', '/advanced') or route.startswith(('/console/', '/advanced/')) or route.rstrip('/') == '/_console':
+                return self.send_error(404)
+            if route.startswith(CONSOLE_PREFIX):
+                return self._console('/' + path[len(CONSOLE_PREFIX):])
+            return self._web(path)
+        except (OSError, http.client.HTTPException):
+            self.send_error(502, 'Service unavailable')
+
+    def _web(self, path):
         conn = None
         reusable = False
+        backend = BACKEND
         try:
-            path = _strip_gateway_prefix(self.path, GATEWAY_PREFIX)
-            route = path.partition('?')[0]
-            if route == '/console':
-                self.send_response(308)
-                self.send_header('Location', GATEWAY_PREFIX + '/console/')
-                self.send_header('Content-Length', '0')
-                self.end_headers()
-                return
-            console = route.startswith('/console/')
-            backend = DASHBOARD if console else BACKEND
-            if console:
-                path = path[len('/console'):]
-                local_path = path.partition('?')[0]
-                reads = {'/', '/api/status', '/api/dsh/update/check', '/api/dsh/update/state'}
-                writes = {'/api/dsh/update', '/api/dsh/rollback', '/api/dsh/update/stop', '/api/dsh/restart'}
-                if self.command in ('GET', 'HEAD'):
-                    if local_path not in reads and not re.fullmatch(r'/assets/[a-zA-Z0-9_.-]+', local_path):
-                        return self.send_error(404)
-                elif self.command != 'POST' or local_path not in writes:
-                    return self.send_error(405)
-                elif self.headers.get('Sec-Fetch-Site', 'same-origin') != 'same-origin' or self.headers.get('X-DSH-Console') != '1':
-                    return self.send_error(403)
-                if self.headers.get('Upgrade'):
-                    return self.send_error(400)
             # WebSocket 升级请求走原始 socket 直通: http.client 对 101 的处理
             # 不可靠, 且必须保留 Connection: Upgrade / Upgrade 头才能让 Node 后端
             # 进入升级分支 (此前 Connection 被剥掉 → dsh 当普通 GET 回 404)
@@ -338,12 +407,8 @@ class Handler(BaseHTTPRequestHandler):
 
             loopback = f"http://127.0.0.1:{backend[1]}"
             fwd_headers = [("Host", f"127.0.0.1:{backend[1]}"), ("Connection", "keep-alive")]
-            if console:
-                fwd_headers.append(('X-DSH-Console', '1'))
             for k, v in self.headers.items():
                 lk = k.lower()
-                if console and lk in ('x-dsh-console', 'cookie', 'authorization'):
-                    continue
                 if lk in ("host", "connection", "transfer-encoding", "content-length"):
                     continue
                 if lk == "accept-encoding" and not passthrough_encoding:
@@ -360,7 +425,7 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     resp = self._send_backend_request(conn, path, fwd_headers, body, None, False)
                 except (http.client.RemoteDisconnected, BrokenPipeError, ConnectionResetError, http.client.BadStatusLine):
-                    if not from_pool or (console and self.command not in ('GET', 'HEAD')):
+                    if not from_pool or self.command not in ('GET', 'HEAD'):
                         raise
                     try:
                         conn.close()
@@ -377,10 +442,14 @@ class Handler(BaseHTTPRequestHandler):
 
             # 转发状态行 + 响应头
             self.send_response(resp.status)
+            if is_html:
+                self.send_header('Cache-Control', 'no-store')
             strip_cenc = is_html and cenc == "gzip"
             for k, v in resp.getheaders():
                 lk = k.lower()
                 if lk in ("transfer-encoding", "connection", "content-length"):
+                    continue
+                if is_html and lk in ('cache-control', 'etag', 'last-modified'):
                     continue
                 if strip_cenc and lk == "content-encoding":
                     continue
@@ -399,7 +468,7 @@ class Handler(BaseHTTPRequestHandler):
                         raw_html = gzip.decompress(raw_html)
                     except Exception:
                         pass
-                data = raw_html if console else _rewrite_html(raw_html)
+                data = _rewrite_html(raw_html)
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
                 self.wfile.write(data)
@@ -618,6 +687,27 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class UnixServer(ThreadingHTTPServer):
+    def server_bind(self):
+        path = self.server_address
+        if os.path.lexists(path):
+            entry = os.lstat(path)
+            if not stat.S_ISSOCK(entry.st_mode) or entry.st_uid != os.geteuid():
+                raise RuntimeError('网关路径已被占用')
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+                probe.settimeout(1)
+                result = probe.connect_ex(path)
+                if result != errno.ECONNREFUSED:
+                    raise RuntimeError('网关 socket 正在使用')
+            if not os.path.samestat(entry, os.lstat(path)):
+                raise RuntimeError('网关 socket 已发生变化')
+            os.unlink(path)
+        try:
+            super().server_bind()
+        except OSError as error:
+            if error.errno != errno.EADDRINUSE:
+                raise
+            raise RuntimeError('网关路径已被占用') from error
+
     def get_request(self):
         # BaseHTTPRequestHandler 在报告请求异常时需要有效的 client_address。
         client, _ = self.socket.accept()
@@ -628,11 +718,21 @@ class UnixServer(ThreadingHTTPServer):
 
 
 def main():
-    if os.path.exists(SOCK_PATH):
-        os.remove(SOCK_PATH)
-    server = UnixServer(SOCK_PATH, Handler)
-    print(f"dsh proxy: {SOCK_PATH} -> 127.0.0.1:{DSH_PORT}")
-    server.serve_forever()
+    def terminate(signum, frame):
+        raise SystemExit(0)
+
+    with UnixServer(SOCK_PATH, Handler) as server:
+        bound = os.lstat(SOCK_PATH)
+        signal.signal(signal.SIGTERM, terminate)
+        try:
+            print(f"dsh proxy: {SOCK_PATH} -> 127.0.0.1:{DSH_PORT}")
+            server.serve_forever()
+        finally:
+            try:
+                if os.path.samestat(bound, os.lstat(SOCK_PATH)):
+                    os.unlink(SOCK_PATH)
+            except FileNotFoundError:
+                pass
 
 
 if __name__ == "__main__":

@@ -115,24 +115,6 @@ function patchAttachment(file) {
   report("attachment durability", "patched");
 }
 
-function patchWildcardBind(file) {
-  const marker = "dsh-fnos: allow 0.0.0.0 bind";
-  let content = read(file);
-  if (content.includes(marker)) {
-    report("wildcard bind", "already patched");
-    return;
-  }
-  const from = "if (isWildcardAddress(parsed)) throw new Error(";
-  const to = `if (false && isWildcardAddress(parsed)) throw new Error( /* ${marker} */`;
-  if (!content.includes(from)) {
-    failures.push(`wildcard bind anchor not found: ${file}`);
-    report("wildcard bind", "FAILED (upstream code changed)");
-    return;
-  }
-  write(file, content.replace(from, to));
-  report("wildcard bind", "patched");
-}
-
 const auth = findModule("node_modules/@deepseek-ai/dsh-host-authentication-token/lib/index.js");
 if (auth) {
   patchAuth(auth);
@@ -153,13 +135,6 @@ if (attachment) patchAttachment(attachment);
 else {
   failures.push("dsh-attachment-local is missing");
   report("attachment durability", "FAILED (package missing)");
-}
-
-const webserver = findModule("node_modules/@deepseek-ai/dsh-host-webserver/lib/index.js");
-if (webserver) patchWildcardBind(webserver);
-else {
-  failures.push("dsh-host-webserver is missing");
-  report("wildcard bind", "FAILED (package missing)");
 }
 
 for (const line of results) console.log(line);

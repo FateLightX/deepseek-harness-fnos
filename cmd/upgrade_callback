@@ -3,8 +3,7 @@ set -euo pipefail
 source "$(dirname "$0")/runtime_env.sh"
 LOG="$DATA_DIR/install.log"
 dsh_setup_node >> "$LOG" 2>&1
-dsh_payload migrate >> "$LOG" 2>&1
-# 旧 FPK 的 stop 会保留独立面板，启动新版前先释放它的端口。
+# 升级时先停止旧控制台进程，启动新版前再释放它的 socket。
 bash "$(dirname "$0")/main" stop-dashboard
 # Web 终端适配: 服务账号登录 shell 修正 (与 install_callback 一致, 幂等)
 # 0.1.7 web 侧边栏终端按 passwd 登录 shell spawn PTY, nologin 服务账号会立即退出.

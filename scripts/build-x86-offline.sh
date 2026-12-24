@@ -15,7 +15,6 @@ npm --prefix design-preview ci --no-audit --no-fund
 npm --prefix design-preview run build
 node --check cmd/dashboard.js
 node --check cmd/process-tree.js
-node scripts/verify-inline-js.js cmd/dashboard.js
 python3 scripts/test_gateway_base.py
 python3 scripts/test_payload.py
 for file in cmd/main cmd/*_init cmd/*_callback cmd/*.sh; do
@@ -24,42 +23,48 @@ done
 mkdir -p "$work/app/ui" "$work/cmd"
 cp -R manifest ICON.PNG ICON_256.PNG config wizard "$work/"
 cp -R app/ui/config app/ui/images app/ui/console "$work/app/ui/"
-cp cmd/main cmd/*_init cmd/*_callback cmd/runtime_env.sh cmd/migrate-current-payload.sh \
+cp cmd/main cmd/*_init cmd/*_callback cmd/runtime_env.sh \
    cmd/dashboard.js cmd/process-tree.js cmd/proxy.py cmd/payload.py cmd/patch_workspace_default.js "$work/cmd/"
 chmod +x "$work"/cmd/*
-for variant in iframe url; do
-    suffix=''
-    if [ "$variant" = iframe ]; then suffix='-iframe'; fi
-    python3 - "$work/app/ui/config" "$variant" <<'PY'
-import json, sys
-from pathlib import Path
-file = Path(sys.argv[1])
-config = json.loads(file.read_text())
-entry = config['.url']['dsh.Application']
-assert entry['gatewayPrefix'] == '/app/dsh' and entry['url'] == '/app/dsh/console/'
-entry['type'] = sys.argv[2]
-file.write_text(json.dumps(config, indent=2, ensure_ascii=False) + '\n')
-PY
-    (
-        cd "$work"
-        "${FNPACK_BIN:-fnpack}" build -d .
-    )
-    pkg="dsh-${version}${suffix}-x86.fpk"
-    python3 - "$work/dsh.fpk" "$variant" <<'PY'
-import json, tarfile, sys
+(
+    cd "$work"
+    "${FNPACK_BIN:-fnpack}" build -d .
+)
+pkg="dsh-${version}-iframe-x86.fpk"
+python3 - "$work/dsh.fpk" "$version" <<'PY'
+import json
+import sys
+import tarfile
+
 with tarfile.open(sys.argv[1], 'r:gz') as archive:
-    files = {m.name.removeprefix('./'):m for m in archive}
-    for required in ['cmd/main', 'cmd/payload.py', 'cmd/process-tree.js', 'cmd/upgrade_init', 'cmd/runtime_env.sh']:
+    files = {m.name.removeprefix('./'): m for m in archive}
+    for required in ['cmd/main', 'cmd/payload.py', 'cmd/process-tree.js', 'cmd/upgrade_init',
+                     'cmd/runtime_env.sh', 'cmd/dashboard.js', 'cmd/proxy.py']:
         assert required in files, required
-    assert b'nodejs_v26:bunjs' in archive.extractfile(files['manifest']).read()
+    values = {}
+    for line in archive.extractfile(files['manifest']).read().decode().splitlines():
+        if '=' in line:
+            key, value = line.split('=', 1)
+            values[key.strip()] = value.strip()
+    assert values['appname'] == 'dsh' and values['version'] == sys.argv[2]
+    assert values['platform'] == 'x86' and values['install_dep_apps'] == 'nodejs_v26:bunjs'
+    assert values['micro_app'] == 'true' and not values.get('service_port')
     with tarfile.open(fileobj=archive.extractfile(files['app.tgz']), mode='r:gz') as app:
-        contents = {m.name.removeprefix('./'):m for m in app}
-        assert 'ui/console/index.html' in contents
+        contents = {m.name.removeprefix('./'): m for m in app}
+        index = app.extractfile(contents['ui/console/index.html']).read()
+        assert b'/app/dsh/_console/assets/' in index
         assert any(n.startswith('ui/console/assets/') and n.endswith('.js') for n in contents)
-        assert not any(n.startswith('server/') or 'node_modules' in n.split('/') or n.endswith(('/node','/libatomic.so.1')) for n in contents)
-        config = json.load(app.extractfile(contents['ui/config']))['.url']['dsh.Application']
-        assert config['type'] == sys.argv[2] and config['url'] == '/app/dsh/console/'
+        assert not any(n.startswith('server/') or 'node_modules' in n.split('/') or n.endswith(('/node', '/libatomic.so.1')) for n in contents)
+        entries = json.load(app.extractfile(contents['ui/config']))['.url']
+        assert list(entries) == [values['desktop_applaunchname']] == ['dsh.Application']
+        config = entries['dsh.Application']
+        assert config['type'] == 'iframe' and config['microApp'] is True
+        assert config['gatewaySocket'] == 'app.sock' and not config.get('port')
+        assert config['gatewayPrefix'] == config['url'] == '/app/dsh'
 PY
-    mv "$work/dsh.fpk" "$out/$pkg"
-    (cd "$out" && shasum -a 256 "$pkg" > "$pkg.sha256")
-done
+mv "$work/dsh.fpk" "$out/$pkg"
+(
+    cd "$out"
+    shasum -a 256 "$pkg" > "$pkg.sha256"
+    shasum -a 256 -c "$pkg.sha256"
+)

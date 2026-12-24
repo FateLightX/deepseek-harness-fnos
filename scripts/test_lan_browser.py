@@ -5,14 +5,18 @@ the LAN IP (non-secure context) and capture console errors / page exceptions.
 Goal: confirm "crypto.randomUUID is not a function" no longer fires and the UI loads.
 """
 import json
+import os
+from urllib.parse import quote
 import time
 import requests
 from websocket import create_connection
 
 CDP = "http://127.0.0.1:9222"
 
+GATEWAY = os.environ.get("FNOS_ORIGIN", "http://192.168.31.31:5666").rstrip("/") + "/app/dsh"
+
 # 1. Create a new tab (target)
-resp = requests.put(f"{CDP}/json/new?http://192.168.31.31:28000/").json()
+resp = requests.put(f"{CDP}/json/new?{quote(GATEWAY, safe='')}").json()
 ws_url = resp["webSocketDebuggerUrl"]
 tab_id = resp["id"]
 print("new tab:", tab_id)
@@ -35,7 +39,7 @@ def send(method, params=None):
 send("Runtime.enable")
 send("Page.enable")
 send("Log.enable")
-send("Page.navigate", {"url": "http://192.168.31.31:28000/"})
+send("Page.navigate", {"url": GATEWAY})
 
 console_errors = []
 exceptions = []

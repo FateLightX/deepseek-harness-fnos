@@ -1,27 +1,28 @@
 @import "tailwindcss";
 
 :root {
-  color-scheme: dark;
+  color-scheme: light;
   font: 14px/1.55 Inter, -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
-  color: #f2f5f3;
-  background: #101312;
+  color: #182338;
+  background: #f5f7fb;
   font-variant-numeric: tabular-nums;
 }
 
 section {
   min-width: 0;
   padding: clamp(16px, 2.4vw, 24px);
-  border: 1px solid #303933;
+  border: 1px solid #dfe5ee;
   border-radius: 14px;
-  background: #191e1b;
+  background: #fff;
+  box-shadow: 0 2px 5px #233c6606;
 }
 
 .row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
 h2 { font-size: 16px; font-weight: 650; }
-dt, .muted, .update p { font-size: 13px; color: #a5b1aa; }
+dt, .muted, .update p { font-size: 13px; color: #57667c; }
 dd { margin-top: 5px; font-weight: 600; overflow-wrap: anywhere; }
-.good, .update .good { color: #a6edbf; }
-.warn, .update .warn { color: #ffd091; }
+.good, .update .good { color: #08754d; }
+.warn, .update .warn { color: #9a4c0b; }
 
 button, .primary {
   display: inline-flex;
@@ -29,16 +30,23 @@ button, .primary {
   align-items: center;
   padding: 8px 13px;
   border-radius: 8px;
-  border: 1px solid #455149;
+  border: 1px solid #ccd5e3;
+  background: #fff;
   font-size: 13px;
+  font-weight: 500;
   cursor: pointer;
 }
-.primary { background: #b9f4ce; color: #102417; font-weight: 650; border-color: transparent; }
-button:hover:enabled, a:hover { border-color: #a6edbf; filter: brightness(1.12); }
-button:disabled { opacity: .55; cursor: default; }
-:focus-visible { outline: 2px solid #b9f4ce; outline-offset: 3px; }
-.update { background: #24241e; border-radius: 10px; padding: 17px; overflow-wrap: anywhere; }
+button:hover:enabled { background: #f3f6ff; border-color: #9aaeee; }
+.primary { background: #3358da; color: #fff; font-weight: 600; border-color: transparent; }
+.primary:hover:enabled, a.primary:hover { background: #2847bd; border-color: transparent; }
+button:disabled { opacity: .58; cursor: default; }
+:focus-visible { outline: 2px solid #3358da; outline-offset: 3px; }
+.update { background: #f1f5ff; border-radius: 10px; padding: 17px; overflow-wrap: anywhere; }
 .update strong { font-size: 17px; }
 .update p, .update button { margin-top: 10px; }
-.track, progress { width: 100%; height: 5px; display: block; margin-top: 10px; border-radius: 10px; overflow: hidden; background: #354239; accent-color: #95deb0; }
-.track i { display: block; height: 100%; background: #95deb0; }
+.track, progress { width: 100%; height: 5px; display: block; margin-top: 10px; border-radius: 10px; overflow: hidden; background: #e4eaf5; accent-color: #4666e5; }
+.track i { display: block; height: 100%; background: #4666e5; }
+
+@media (max-width: 480px) {
+  header .primary { width: 100%; }
+}

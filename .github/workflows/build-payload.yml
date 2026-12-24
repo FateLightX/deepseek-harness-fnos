@@ -1,5 +1,8 @@
 name: Build dsh runtime
+
 on:
+  schedule:
+    - cron: '17 1 * * *'
   workflow_dispatch:
     inputs:
       revision:
@@ -10,17 +13,49 @@ on:
         description: '发布独立 runtime Release'
         type: boolean
         default: false
+
 permissions:
   contents: read
+
 concurrency:
   group: dsh-runtime-${{ github.ref }}
   cancel-in-progress: false
+
 jobs:
+  check:
+    runs-on: ubuntu-24.04
+    outputs:
+      build: ${{ steps.target.outputs.build }}
+      version: ${{ steps.target.outputs.version }}
+      revision: ${{ steps.target.outputs.revision }}
+      tag: ${{ steps.target.outputs.tag }}
+      auto_update: ${{ steps.target.outputs.auto_update }}
+      publish: ${{ steps.target.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Detect runtime target
+        id: target
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DSH_NPM_TAG: ${{ vars.DSH_NPM_TAG }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_REVISION: ${{ inputs.revision }}
+          INPUT_PUBLISH: ${{ inputs.publish }}
+        run: |
+          set -euo pipefail
+          python3 scripts/detect_runtime_update.py \
+            --event "$EVENT_NAME" \
+            --revision "${INPUT_REVISION:-1}" \
+            --publish "${INPUT_PUBLISH:-false}" \
+            --output "$GITHUB_OUTPUT"
+
   build:
+    needs: check
+    if: needs.check.outputs.build == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    outputs:
-      tag: ${{ steps.pack.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -30,40 +65,89 @@ jobs:
           node-version: '26.15.1'
           cache: npm
           cache-dependency-path: app/server/package-lock.json
-      - name: Build and verify Linux x64 payload
-        id: pack
-        env:
-          REVISION: ${{ inputs.revision }}
+      - name: Update pinned dsh version
+        if: needs.check.outputs.auto_update == 'true'
+        working-directory: app/server
         run: |
           set -euo pipefail
-          bash scripts/build-payload.sh
-          version="$(node -p 'require("./app/server/package.json").dependencies["@deepseek-ai/dsh"]')"
-          echo "tag=runtime-v$version-r$REVISION" >> "$GITHUB_OUTPUT"
+          npm install --package-lock-only --ignore-scripts --save-exact \
+            "@deepseek-ai/dsh@${{ needs.check.outputs.version }}" \
+            --no-audit --no-fund
+      - name: Build and verify Linux x64 payload
+        env:
+          REVISION: ${{ needs.check.outputs.revision }}
+        run: bash scripts/build-payload.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: dsh-payload-x86-${{ github.sha }}
+          name: dsh-payload-x86-${{ needs.check.outputs.version }}-r${{ needs.check.outputs.revision }}
           path: dist-payload/
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
+
   release:
-    if: inputs.publish
-    needs: build
+    needs: [check, build]
+    if: needs.check.outputs.build == 'true' && needs.check.outputs.publish == 'true'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26.15.1'
+      - name: Commit updated dsh dependency
+        id: commit
+        if: needs.check.outputs.auto_update == 'true'
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git pull --rebase origin main
+          cd app/server
+          npm install --package-lock-only --ignore-scripts --save-exact \
+            "@deepseek-ai/dsh@${VERSION}" --no-audit --no-fund
+          cd ../..
+          git add app/server/package.json app/server/package-lock.json
+          if git diff --cached --quiet; then
+            echo "依赖已是最新，无需提交"
+          else
+            git commit -m "chore(release): 自动更新 dsh 至 ${VERSION}"
+            git push origin HEAD:main
+          fi
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Resolve release target
+        id: target
+        run: |
+          set -euo pipefail
+          sha="${{ steps.commit.outputs.sha }}"
+          if [ -z "$sha" ]; then
+            sha="${{ github.sha }}"
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v4
         with:
-          name: dsh-payload-x86-${{ github.sha }}
+          name: dsh-payload-x86-${{ needs.check.outputs.version }}-r${{ needs.check.outputs.revision }}
           path: dist-payload
       - name: Publish runtime assets
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.build.outputs.tag }}
+          TAG: ${{ needs.check.outputs.tag }}
+          TARGET_SHA: ${{ steps.target.outputs.sha }}
         run: |
           set -euo pipefail
           cd dist-payload
           sha256sum -c ./*.sha256
-          gh release create "$TAG" ./*.tar.gz ./*.sha256 --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" --title "$TAG" --generate-notes --prerelease --latest=false
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" ./*.tar.gz ./*.sha256 \
+              --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TAG" ./*.tar.gz ./*.sha256 \
+              --repo "$GITHUB_REPOSITORY" --target "$TARGET_SHA" \
+              --title "$TAG" --generate-notes --prerelease --latest=false
+          fi

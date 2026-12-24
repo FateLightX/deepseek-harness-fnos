@@ -40,23 +40,18 @@ fn_resolve_share() {
 }
 fn_resolve_share
 
-# 端口: dsh web 绑 0.0.0.0 (经 cordis.patch.yml 覆盖 webserver host, 绕过 CLI 安全校验)
-# 局域网/Tailscale 可直接访问 NAS_IP:28000; 同时 proxy.py 经统一网关 /app/dsh 暴露
+# 网页仅监听本机回环，由 fnOS 网关转发。
 DSH_PORT="${TRIM_SERVICE_PORT:-28000}"
-# WORK_HOME: 工作空间/会话落点 (@appshare 内), 迁移后 dsh 的 HOME 指向它
+# WORK_HOME: 工作空间/会话落点 (@appshare 内), dsh 的 HOME 指向它
 # HOME_DIR:  **凭据**落点 (@appdata, 不对外共享); 两者最终合成为一个 dsh_home 视图
 if [ -n "${SHARE_DIR}" ]; then
     WORK_HOME="${SHARE_DIR}/dsh_home"
 else
-    WORK_HOME=""   # 共享目录不可用 → 走旧布局 (DATA_DIR/dsh_home)
+    WORK_HOME=""   # 共享目录不可用 → 使用 DATA_DIR/dsh_home
 fi
 DSH_HOME="${DATA_DIR}/dsh_home"
 
-# ── 工作区位置事实源 (只读, 供 28001 面板定位) ──
-# 每次 start 把实际生效的 dsh HOME 写入 workspace.active; 面板直接读它,
-# 不再依赖环境变量探测链 (手动拉面板/环境不全时会探测错 → 插件列表 500).
-# 工作区本身**不可切换**: 目录选择统一走 fnOS 原生「应用设置 → 授权目录」
-# (面板经开放 API 读取, 如下载目录), 避免 HOME 树整体搬迁带来的配置漂移.
+# 记录实际启用的工作区，供诊断使用。
 WS_ACTIVE="${DATA_DIR}/workspace.active"
 DSH_LOG="${DATA_DIR}/dsh.log"
 DSH_PID="${DATA_DIR}/dsh.pid"
@@ -75,7 +70,7 @@ DSH_JS="$DSH_SERVER_DIR/node_modules/@deepseek-ai/dsh/lib/bin.js"
 
 log() { echo "[$(date '+%F %T')] $*" >> "${LOG}"; }
 
-# 端口是否处于 LISTEN (stop / start / restart-dashboard 共用).
+# 端口是否处于 LISTEN (stop / start 共用).
 # 优先读 /proc/net/tcp{,6} (Linux 原生, 无外部依赖, 不受 busybox 差异影响),
 # 退化为 fuser; 都不可用时返回 1 (视为已释放, 由调用方超时兜底).
 port_busy() {
@@ -97,63 +92,21 @@ port_busy() {
     return 1
 }
 
-# 数据迁移: 旧布局 (全部在 @appdata/<app>/dsh_home) → 新布局:
-#   工作空间/会话 → ${WORK_HOME} (@appshare, 卸载不删、文件管理器可见)
-#   凭据类文件   → 留在 ${DSH_HOME} (@appdata, 不对外共享)
-# 一次性: 迁移成功后落标记 .migrated-to-share, 之后不再执行 (幂等).
-# 安全: 先复制再校验, 成功才移走源文件; 失败保留原样并以旧布局启动 (不清数据).
-migrate_dsh_home() {
-    # 未启用共享目录 → 保持旧布局, 什么都不做
-    [ -z "${WORK_HOME}" ] && return 1
-    # 已迁移过 → 直接走新布局
-    [ -f "${DSH_HOME}/.migrated-to-share" ] && return 0
-    # 源目录不存在 (全新安装) → 建好新布局即可
-    if [ ! -d "${DSH_HOME}" ]; then
-        mkdir -p "${WORK_HOME}" 2>/dev/null || { log "share: mkdir ${WORK_HOME} 失败, 回退旧布局"; return 1; }
-        touch "${DSH_HOME}/.migrated-to-share" 2>/dev/null || true
-        return 0
-    fi
-    # 凭据类: 留在数据区, 不随迁
-    local CREDS=".env .credentials.yaml proxy.conf trusted_hosts.conf"
-    mkdir -p "${WORK_HOME}" 2>/dev/null || { log "share: mkdir ${WORK_HOME} 失败, 回退旧布局"; return 1; }
-    log "share: 迁移 dsh_home → ${WORK_HOME} (凭据保留在 ${DSH_HOME})"
-    # 复制所有内容 (包含隐藏文件); cp 失败不立即中断, 交给下面的逐文件校验判定
-    cp -a "${DSH_HOME}/." "${WORK_HOME}/" 2>>"${LOG}" || log "share: WARN cp 返回非 0, 交给逐文件校验"
-
-    # 校验 (关键): 逐文件比对大小, 而不是只查顶层目录名.
-    # 只查目录名会在"目录建好了但里面没拷全"时误判成功 → 随后 rm -rf 源数据 → 真丢数据.
-    # 凭据类不参与校验也不需要迁移 (留在 @appdata), 但要保证目标里没有它们.
-    local missing=0 f rel sz_src sz_dst
-    while IFS= read -r f; do
-        rel="${f#"${DSH_HOME}"/}"
-        case " ${CREDS} " in *" ${rel} "*) continue;; esac
-        if [ ! -f "${WORK_HOME}/${rel}" ]; then
-            missing=1; log "share: 校验缺失 ${rel} (迁移中止, 源数据不动)"
-        else
-            sz_src="$(stat -c '%s' "${f}" 2>/dev/null || echo -1)"
-            sz_dst="$(stat -c '%s' "${WORK_HOME}/${rel}" 2>/dev/null || echo -2)"
-            [ "${sz_src}" = "${sz_dst}" ] || { missing=1; log "share: 校验大小不符 ${rel} (${sz_src}≠${sz_dst})"; }
-        fi
-    done < <(find "${DSH_HOME}" -type f ! -name '.migrated-to-share' 2>/dev/null)
-
-    if [ "${missing}" != "0" ]; then
-        # 校验失败: 保留旧布局原样启动, 不清任何源文件 (下次启动重试)
-        log "share: 迁移校验失败 → 本次回退旧布局 (源数据完好, 未删除)"
+prepare_shared_home() {
+    [ -n "${WORK_HOME}" ] || return 1
+    mkdir -p "${WORK_HOME}" 2>/dev/null || {
+        log "share: mkdir ${WORK_HOME} 失败, 使用数据区目录"
         return 1
-    fi
-
-    # 校验通过才清理: 凭据从共享目录剔除 + 源侧移除已迁移项 (避免双份占用)
-    local c
-    for c in ${CREDS}; do rm -f "${WORK_HOME}/${c}" 2>/dev/null; done
-    local item base
-    for item in "${DSH_HOME}"/* "${DSH_HOME}"/.[!.]*; do
-        [ -e "${item}" ] || continue
-        base="$(basename "${item}")"
-        case " ${CREDS} " in *" ${base} "*) continue;; esac
-        rm -rf "${item}" 2>/dev/null
+    }
+    local cred
+    for cred in .env .credentials.yaml proxy.conf trusted_hosts.conf; do
+        if [ -e "${DSH_HOME}/${cred}" ]; then
+            [ -e "${WORK_HOME}/${cred}" ] || ln -sf "${DSH_HOME}/${cred}" "${WORK_HOME}/${cred}" 2>/dev/null || true
+        elif [ -f "${WORK_HOME}/${cred}" ] && [ ! -L "${WORK_HOME}/${cred}" ]; then
+            mv "${WORK_HOME}/${cred}" "${DSH_HOME}/${cred}" 2>/dev/null \
+                && ln -sf "${DSH_HOME}/${cred}" "${WORK_HOME}/${cred}" 2>/dev/null || true
+        fi
     done
-    touch "${DSH_HOME}/.migrated-to-share" 2>/dev/null || true
-    log "share: 迁移完成 (工作空间 → ${WORK_HOME}, 凭据 → ${DSH_HOME})"
     return 0
 }
 
@@ -195,29 +148,15 @@ start_dsh() {
         log "dsh 端口 $DSH_PORT 已被占用"
         return 1
     fi
-    # 数据落点切换 (issue #2): 工作空间/会话迁到 @appshare, 凭据留 @appdata.
-    # 失败时 HOME_DIR 回退 DSH_HOME → 行为与旧版完全一致 (不清数据、不影响启动).
+    # 工作空间/会话在 @appshare，凭据留在 @appdata 并通过软链接入 HOME。
     local HOME_DIR="${DSH_HOME}"
-    if [ -n "${WORK_HOME}" ] && migrate_dsh_home; then
+    if prepare_shared_home; then
         HOME_DIR="${WORK_HOME}"
-        # 凭据在 @appdata: 用软链把它们接进共享 HOME, 使 dsh 仍从同一 HOME 读到
-        # .env / proxy.conf / trusted_hosts.conf, 而真实文件不落在用户可见目录.
-        local cred
-        for cred in .env .credentials.yaml proxy.conf trusted_hosts.conf; do
-            if [ -e "${DSH_HOME}/${cred}" ]; then
-                [ -e "${HOME_DIR}/${cred}" ] || ln -sf "${DSH_HOME}/${cred}" "${HOME_DIR}/${cred}" 2>/dev/null || true
-            elif [ -f "${HOME_DIR}/${cred}" ] && [ ! -L "${HOME_DIR}/${cred}" ]; then
-                # 新装机时 dsh 会直接在 HOME 里现生成凭据 (如 .credentials.yaml):
-                # 归位数据区再软链回去, 保证凭据始终不落共享目录
-                mv "${HOME_DIR}/${cred}" "${DSH_HOME}/${cred}" 2>/dev/null \
-                    && ln -sf "${DSH_HOME}/${cred}" "${HOME_DIR}/${cred}" 2>/dev/null || true
-            fi
-        done
         log "share: 使用共享工作空间 HOME=${HOME_DIR} (凭据软链自 ${DSH_HOME})"
     fi
-    # 落盘实际生效的 dsh HOME (面板的工作区定位事实源, 见顶部 WS_ACTIVE 说明)
+    # 落盘实际生效的 dsh HOME。
     printf '%s\n' "${HOME_DIR}" > "${WS_ACTIVE}" 2>/dev/null || true
-    # 初始化 HOME (共享工作空间或旧数据区)
+    # 初始化 HOME (共享工作空间或数据区)
     mkdir -p "${HOME_DIR}/profiles/web" "${HOME_DIR}/logs" 2>/dev/null
     # 权限自愈: dsh 强制安全要求 .credentials.yaml / .env 必须是 mode 600 (只属主可读写),
     # 否则抛 credentials-local: is readable beyond its owner (mode 770) 拒不启动.
@@ -235,7 +174,7 @@ start_dsh() {
     fi
     mkdir -p "${HOME}" 2>/dev/null
     # 网络代理 (issue #14): 存在 proxy.conf 时以文件为权威事实源, 不被常驻父进程旧环境覆盖.
-    # (proxy.conf 始终在 @appdata 数据区, 不随工作空间迁移 — 属凭据类配置)
+    # (proxy.conf 始终在 @appdata 数据区, 不随工作空间共享 — 属凭据类配置)
     # proxy.conf 内容示例:  PROXY=http://127.0.0.1:7890   (HTTP_PROXY/HTTPS_PROXY 都指向它)
     if [ -f "${DSH_HOME}/proxy.conf" ]; then
         CFG_PROXY="$(grep -E '^PROXY=' "${DSH_HOME}/proxy.conf" | head -1 | cut -d= -f2-)"
@@ -243,7 +182,7 @@ start_dsh() {
             export HTTP_PROXY="${CFG_PROXY}" HTTPS_PROXY="${CFG_PROXY}" http_proxy="${CFG_PROXY}" https_proxy="${CFG_PROXY}" ALL_PROXY="${CFG_PROXY}" all_proxy="${CFG_PROXY}"
             git config --global http.proxy "${CFG_PROXY}" 2>/dev/null || true
             git config --global https.proxy "${CFG_PROXY}" 2>/dev/null || true
-            log "network proxy from proxy.conf: ${CFG_PROXY}"
+            log "network proxy from proxy.conf"
         else
             # 清空代理: 显式 unset 父进程继承的代理变量, 并清理 Git 全局代理 (避免走旧失效代理)
             unset HTTP_PROXY HTTPS_PROXY http_proxy https_proxy ALL_PROXY all_proxy
@@ -251,30 +190,6 @@ start_dsh() {
             git config --global --unset https.proxy 2>/dev/null || true
             log "network proxy: proxy.conf is empty, explicitly cleared proxy env & git config"
         fi
-    fi
-    # 工作区注册表路径修复: 老布局迁移到共享区后, storages/workspace.json 里的工作区
-    # 绝对路径仍指向旧 HOME (@appdata/dsh/dsh_home/...), 这些目录已不存在 → 会话/目录
-    # 选择器落在死路径上。幂等: 仅当文件包含旧前缀时重写为当前 HOME_DIR 前缀;
-    # 工作区在 HOME 之外的路径 (如用户网盘目录) 原样保留.
-    if [ "${HOME_DIR}" != "${DSH_HOME}" ] && [ -f "${HOME_DIR}/storages/workspace.json" ] \
-        && grep -q "${DSH_HOME}/" "${HOME_DIR}/storages/workspace.json" 2>/dev/null \
-        && command -v python3 >/dev/null 2>&1; then
-        WS_REG="${HOME_DIR}/storages/workspace.json" WS_OLD="${DSH_HOME}/" WS_NEW="${HOME_DIR}/" \
-            python3 - <<'FIXWS'
-import json, os
-reg, old, new = os.environ["WS_REG"], os.environ["WS_OLD"], os.environ["WS_NEW"]
-d = json.load(open(reg, encoding="utf-8"))
-n = 0
-for w in ((d.get("tables") or {}).get("workspaces") or {}).values():
-    p = w.get("path") or ""
-    if p.startswith(old):
-        w["path"] = new + p[len(old):]
-        n += 1
-if n:
-    json.dump(d, open(reg, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
-print(f"rewritten {n} workspace path(s)")
-FIXWS
-        log "workspace-registry: 已将注册表内 ${DSH_HOME}/ 前缀的工作区路径重写为 ${HOME_DIR}/"
     fi
     # dsh 0.3 要求登记 defaultWorkspaceId；旧版 registry 只有 workspaceIds。
     # 缺少该字段时前端会显示「无法创建默认工作区」，且不会自动选择已有工作区。
@@ -286,25 +201,21 @@ FIXWS
             log "WARN: workspace default patch failed: ${workspace_out:-no output}"
         fi
     fi
-    # 写入 cordis.patch.yml: 覆盖 webserver 绑 0.0.0.0 (允许局域网/Tailscale 直连)
-    # dsh CLI --host 0.0.0.0 会被 web-startup 插件拒绝; patch 层优先级更高, 绕过校验
-    #
-    # ⚠️ 上游 0.1.7+ 起 UI 的设置也写进本文件 (不再有 settings.yaml), 而本函数
-    # 在每次 start 都会执行。若无条件整文件覆盖, 用户在 UI 里的任何变更都会在
-    # 下次重启时丢失 (issue #5)。因此这里改为**幂等 upsert**:
-    #   - 只增改 id: webserver 的 host/port 两行, 其余内容 (用户/其他插件的配置) 原样保留
-    #   - YAML 键按 id 对齐 (首行裸 `- ` 缩进 0), 与上游生成格式一致, 避免结构错位
-    #   - python3 不可用时回退为原整文件写入 (宁可丢失也不让服务起不来)
-    # 注意必须写在 dsh 实际读取的 HOME (HOME_DIR, 共享布局下是 @appshare) 里;
-    # 写到 DSH_HOME (数据区) 会被 dsh 视为不存在而在共享区重建空模板, 0.0.0.0 绑定随之失效
+    # 沿用已有配置，只更新 webserver 绑定。旧版配置可能包含其他插件的设置。
     CORDIS_PATCH="${HOME_DIR}/profiles/web/cordis.patch.yml"
-    if [ -f "${CORDIS_PATCH}" ] && grep -qE '^[[:space:]]*-[[:space:]]*id:[[:space:]]*["'"'"']?webserver' "${CORDIS_PATCH}" 2>/dev/null \
-        && command -v python3 >/dev/null 2>&1; then
-        CORDIS_PATCH="${CORDIS_PATCH}" DSH_PORT="${DSH_PORT}" /usr/bin/env python3 - <<'PATCHYML'
-import os, re
-p = os.environ["CORDIS_PATCH"]
+    if ! CORDIS_PATCH="$CORDIS_PATCH" DSH_PORT="$DSH_PORT" python3 - <<'PATCHYML'
+import os
+import re
+import tempfile
+from pathlib import Path
+
+file = Path(os.environ["CORDIS_PATCH"])
 port = os.environ["DSH_PORT"]
-lines = open(p, encoding="utf-8").read().splitlines(keepends=True)
+original = file.read_text(encoding='utf-8') if file.exists() else ''
+lines = original.splitlines(keepends=True)
+if lines and lines[0].startswith('# 覆盖 webserver 配置: 绑定 0.0.0.0 '):
+    lines.pop(0)
+
 def indent_of(line):
     return re.match(r'^[ \t]*', line).group(0)
 # 定位 `- id: webserver` 块 (允许行尾注释), 到下一个同级缩进的 `- ` 为止
@@ -322,13 +233,23 @@ for i, ln in enumerate(lines):
         end = j
         break
 if start is None:
-    raise SystemExit(1)  # 通知调用方回退整文件写入
+    if original.strip() == '[]':
+        lines = []
+    elif any(line.strip() and not line.lstrip().startswith(('#', '-')) for line in lines if line == line.lstrip()):
+        raise ValueError('无法识别现有的配置结构')
+    if lines and not lines[-1].endswith('\n'):
+        lines[-1] += '\n'
+    start = len(lines)
+    lines.append('- id: webserver\n')
+    end = len(lines)
 block = lines[start:end]
 base_ind = indent_of(block[0])
 cfg_ind = base_ind + "  "
 cfg = next((k for k, ln in enumerate(block)
             if indent_of(ln) == cfg_ind and re.match(r'^[ \t]*config:[ \t]*(?:#.*)?$', ln.rstrip("\r\n"))), None)
 if cfg is None:
+    if any(ln.strip().startswith('config:') for ln in block):
+        raise ValueError('无法识别 webserver 配置')
     if block and not block[-1].endswith("\n"):
         block[-1] += "\n"
     block.append(cfg_ind + "config:\n")
@@ -355,68 +276,19 @@ def upsert(key, value):
         block[insert_at - 1] += "\n"
     block.insert(insert_at, "{}{}: {}\n".format(v_ind, key, value))
     cfg_end += 1
-upsert("host", '"0.0.0.0"')
+upsert("host", '"127.0.0.1"')
 upsert("port", port)
 lines[start:end] = block
-open(p, "w", encoding="utf-8").write("".join(lines))
+updated = ''.join(lines)
+if updated != original:
+    with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=file.parent, delete=False) as tmp:
+        tmp.write(updated)
+    os.replace(tmp.name, file)
 PATCHYML
-        if [ $? -ne 0 ]; then
-            log "cordis.patch.yml: webserver 块 upsert 失败, 回退整文件写入"
-            cat > "${CORDIS_PATCH}" <<PATCHEOF
-# 覆盖 webserver 配置: 绑定 0.0.0.0 允许局域网/Tailscale 直接访问 (绕过 CLI 安全校验)
-- id: webserver
-  config:
-    host: "0.0.0.0"
-    port: ${DSH_PORT}
-PATCHEOF
-        else
-            log "cordis.patch.yml: webserver host/port 已 upsert (保留 UI 既有配置)"
-        fi
-    else
-        # 首次启动 (文件不存在) 或文件里没有 webserver 条目: 整文件写入基础内容
-        cat > "${CORDIS_PATCH}" <<PATCHEOF
-# 覆盖 webserver 配置: 绑定 0.0.0.0 允许局域网/Tailscale 直接访问 (绕过 CLI 安全校验)
-- id: webserver
-  config:
-    host: "0.0.0.0"
-    port: ${DSH_PORT}
-PATCHEOF
+    then
+        log '无法更新 webserver 配置，请检查 cordis.patch.yml'
+        return 1
     fi
-    chmod 644 "${CORDIS_PATCH}" 2>/dev/null
-    # 构建 /api browser-trust fence 的 trusted-host 列表:
-    # dsh 只信任回环地址或 --trusted-host 声明的 authority, 否则局域网访问 API 全 403.
-    # 把本机所有非回环 IPv4 (局域网/Tailscale 等) 都加入信任, 允许从这些地址直连访问 API.
-    # 注意: dsh 的 --trusted-host <authority...> 是 variadic (一个 flag 带多个值),
-    # 重复的 --trusted-host flag 会被 commander 后者覆盖, 只保留最后一个. 所以必须用单个
-    # --trusted-host 拼所有值 (使用数组传参, 避免未加引号展开引发 globbing 或选项注入).
-    local -a TRUSTED_HOSTS=()
-    LAN_IPS="$(ip -4 addr show 2>/dev/null | grep -oE 'inet [0-9.]+' | awk '{print $2}' | grep -v '^127\.' || true)"
-    for ip in ${LAN_IPS}; do
-        TRUSTED_HOSTS+=("${ip}")
-    done
-    # 内置默认 trusted-host: fnos.net / 5ddd.com (飞牛两条 FN Connect 域名后缀, issue #7)
-    # + 本机非回环 IP. 两者都后缀匹配生效, 无需用户手动填。
-    TRUSTED_HOSTS+=("fnos.net" "5ddd.com")
-    # 读取用户配置的 FN Connect 域名 (FN ID), 每行一个, 追加.
-    # 配置在 ${DSH_HOME}/trusted_hosts.conf, 与 proxy.conf 机制一致; # 开头为注释.
-    # 自动清理: 去掉 http(s):// 前缀与结尾 /, 否则非法条目会让整个 trustedHosts 加载失败 → 全 403.
-    if [ -f "${DSH_HOME}/trusted_hosts.conf" ]; then
-        while IFS= read -r raw_host; do
-            host="$(printf '%s' "${raw_host}" | sed -E -e 's#^https?://##' -e 's#/$##' -e 's/[[:space:]]//g')"
-            [ -z "${host}" ] && continue
-            case "${host}" in \#*) continue;; esac
-            # 仅接受合法 host/authority 字符, 拒绝 - 开头 (选项注入) 或通配符
-            if [[ "${host}" =~ ^[A-Za-z0-9.\[\]:_-]+$ ]] && [[ "${host}" != -* ]]; then
-                TRUSTED_HOSTS+=("${host}")
-            else
-                log "WARN: ignored invalid trusted_hosts.conf entry: ${host}"
-            fi
-        done < "${DSH_HOME}/trusted_hosts.conf"
-    fi
-    # 兜底: 若未探测到, 至少信任回环
-    [ "${#TRUSTED_HOSTS[@]}" -eq 0 ] && TRUSTED_HOSTS=("127.0.0.1")
-    local -a TRUSTED_HOST_ARGS=(--trusted-host "${TRUSTED_HOSTS[@]}")
-    local TRUSTED_HOST_VALUES="${TRUSTED_HOSTS[*]}"
     # 使用系统 npm、npx 和运行包中的 Corepack。
     local shims="$DSH_SERVER_DIR/node_modules/corepack/shims"
     if [ -d "$shims" ]; then
@@ -443,10 +315,10 @@ PATCHEOF
         fi
     done
     log "fnOS Node.js $NODE_BIN, dsh $DSH_JS"
-    HOME="${HOME_DIR}" DSH_HOME="${HOME_DIR}" nohup "$NODE_BIN" "$DSH_JS" web --port "${DSH_PORT}" --no-open "${TRUSTED_HOST_ARGS[@]}" \
+    HOME="${HOME_DIR}" DSH_HOME="${HOME_DIR}" nohup "$NODE_BIN" "$DSH_JS" web --port "${DSH_PORT}" --no-open \
         >> "${DSH_LOG}" 2>&1 &
     echo $! > "${DSH_PID}"
-    log "dsh web started (pid $(cat "${DSH_PID}")) :0.0.0.0:${DSH_PORT} (patch: host 0.0.0.0) trusted-host:${TRUSTED_HOST_VALUES}"
+    log "dsh web started (pid $(cat "${DSH_PID}")) 127.0.0.1:${DSH_PORT}"
 }
 
 start_checked() {
@@ -476,7 +348,7 @@ try:
     with socket.socket(socket.AF_UNIX) as sock:
         sock.settimeout(1.5)
         sock.connect(sys.argv[1])
-        sock.sendall(b'GET /app/dsh/console/ HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n')
+        sock.sendall(b'GET /app/dsh HTTP/1.1\r\nSec-Fetch-Dest: iframe\r\nHost: localhost\r\nConnection: close\r\n\r\n')
         response = http.client.HTTPResponse(sock)
         response.begin()
         if response.status != 200 or b'id="app"' not in response.read(65536):
@@ -492,7 +364,7 @@ start_proxy() {
         return 0
     fi
     PY="$(command -v python3 || echo /usr/bin/python3)"
-    DASH_PORT="$DASH_PORT" DSH_PORT="${DSH_PORT}" SOCK_PATH="${SOCK_PATH}" \
+    DATA_DIR="$DATA_DIR" DSH_PORT="${DSH_PORT}" SOCK_PATH="${SOCK_PATH}" \
       nohup "${PY}" "${PROXY_SRC}" >> "${PROXY_LOG}" 2>&1 &
     echo $! > "${PROXY_PID}"
     log "proxy started (pid $(cat "${PROXY_PID}")) ${SOCK_PATH} -> 127.0.0.1:${DSH_PORT}"
@@ -503,85 +375,33 @@ start_proxy() {
     done
 }
 
-# 启动独立管理面板 (dashboard.js, 端口 28001): 状态/日志/插件管理/版本检查
-DASH_LOG="${DATA_DIR}/dashboard.log"
-DASH_PID="${DATA_DIR}/dashboard.pid"
-DASH_PORT="${DASH_PORT:-28001}"
+DASH_LOG="$DATA_DIR/dashboard.log"
+DASH_PID="$DATA_DIR/dashboard.pid"
+DASH_SOCKET="$DATA_DIR/console.sock"
 start_dashboard() {
-    [ -f "${CMD_DIR}/dashboard.js" ] || { log "dashboard: dashboard.js not found, skip"; return 0; }
-    if managed_pid "$DASH_PID" "cmd/dashboard.js" >/dev/null; then
+    if managed_pid "$DASH_PID" 'cmd/dashboard.js' >/dev/null; then
         return 0
     fi
-    _spawn_dashboard
+    DSH_PORT="$DSH_PORT" DATA_DIR="$DATA_DIR" APP_DIR="$APP_DIR" \
+      MANIFEST="$(dirname "$CMD_DIR")/manifest" \
+      nohup "$NODE_BIN" "$CMD_DIR/dashboard.js" >> "$DASH_LOG" 2>&1 &
+    echo $! > "$DASH_PID"
+    log "dashboard started (pid $(cat "$DASH_PID")) $DASH_SOCKET"
 }
-_spawn_dashboard() {
-    DASH_PORT="${DASH_PORT}" DSH_PORT="${DSH_PORT}" DATA_DIR="${DATA_DIR}" DSH_HOME="${DSH_HOME}" \
-      APP_DIR="${APP_DIR}" CMD_MAIN="${CMD_DIR}/main" NODE_BIN="${NODE_BIN}" \
-      MANIFEST="$(dirname "${CMD_DIR}")/manifest" \
-      nohup "$NODE_BIN" "${CMD_DIR}/dashboard.js" >> "${DASH_LOG}" 2>&1 &
-    echo $! > "${DASH_PID}"
-    log "dashboard started (pid $(cat "${DASH_PID}")) :0.0.0.0:${DASH_PORT}"
-}
-# 重启面板进程: 热安装覆盖了 cmd/dashboard.js, 但运行中的 node 进程仍是旧代码,
-# 需要杀掉重启才会加载新版本 (stop() 刻意保留 dashboard, 故不可用 restart 达成).
+
 restart_dashboard() {
-    local old=""
-    [ -f "${DASH_PID}" ] && old="$(cat "${DASH_PID}" 2>/dev/null)"
-    if [ -n "${old}" ] && kill -0 "${old}" 2>/dev/null; then
-        kill "${old}" 2>/dev/null
-        # 最多等 5s 优雅退出, 超时强杀
-        local i=0
-        while kill -0 "${old}" 2>/dev/null && [ "${i}" -lt 10 ]; do
-            sleep 0.5; i=$((i + 1))
-        done
-        kill -9 "${old}" 2>/dev/null || true
-        log "dashboard stopped (pid ${old})"
-    fi
-    # 兜底: pid 文件缺失/陈旧时按命令行特征清理残留面板进程 (仅限本应用路径)
-    pkill -f "${CMD_DIR}/dashboard.js" 2>/dev/null || true
-    rm -f "${DASH_PID}" 2>/dev/null
-    # 等面板端口真正释放再拉起. 优先用 port_busy 短步长轮询 (Linux /proc/net/tcp 精确判定),
-    # 仅在既无 /proc/net/tcp 又无 fuser 时固定等待 2.5s 覆盖旧面板自退窗口.
-    if [ ! -r /proc/net/tcp ] && ! command -v fuser >/dev/null 2>&1; then
-        sleep 2.5
-    fi
-    local w=0
-    while [ "${w}" -lt 35 ]; do
-        port_busy "${DASH_PORT}" || break
-        # 超过 4s 仍未释放 → 强制杀掉端口占用者
-        if [ "${w}" -ge 20 ] && command -v fuser >/dev/null 2>&1; then
-            log "dashboard: 端口 ${DASH_PORT} 仍被占用, 强制释放"
-            fuser -k "${DASH_PORT}/tcp" 2>/dev/null || true
-        fi
-        sleep 0.2; w=$((w + 1))
-    done
-    if port_busy "${DASH_PORT}"; then
-        log "dashboard: 端口 ${DASH_PORT} 等待超时, 仍尝试启动"
-    fi
-    # 属主保障 (sudo 授权探测依赖 dsh 身份): root 调用 restart-dashboard 时,
-    # 若直接 _spawn_dashboard 会以 root 拉起面板 → 面板 sudo -l 探测到的是 root
-    # 自己的规则, 授权状态全部误判为"未授权", 且数据区文件属主被污染.
-    # 与 hot-apply 的 _hot_start 保持一致: root 下以 dsh 身份重新进入启动流程.
-    if [ "$(id -u)" -eq 0 ] && id dsh >/dev/null 2>&1; then
-        local su_out="" su_rc=0
-        su_out="$(su -s /bin/bash dsh -c "${CMD_DIR}/main start-dashboard" 2>&1)" || su_rc=$?
-        [ -n "${su_out}" ] && log "dashboard: ${su_out}"
-        [ "${su_rc}" -ne 0 ] && log "dashboard: WARN 以 dsh 身份启动失败 rc=${su_rc}"
+    stop_managed "$DASH_PID" 'cmd/dashboard.js'
+    if [ "$(id -u)" -eq 0 ]; then
+        runuser -u "$APP_NAME" -- "$CMD_DIR/main" start-dashboard || return 1
     else
-        start_dashboard
+        start_dashboard || return 1
     fi
-    # 启动确认: 等面板写出 pid 且进程存活 (0.2s 短步长轮询)
-    local j=0
-    while [ "${j}" -lt 40 ]; do
-        local np
-        np="$(cat "${DASH_PID}" 2>/dev/null)"
-        if [ -n "${np}" ] && kill -0 "${np}" 2>/dev/null; then
-            echo "dashboard: restarted (pid ${np})"
-            return 0
-        fi
-        sleep 0.2; j=$((j + 1))
+    local i
+    for ((i=0; i<40; i++)); do
+        managed_pid "$DASH_PID" 'cmd/dashboard.js' >/dev/null || return 1
+        [ -S "$DASH_SOCKET" ] && return 0
+        sleep 0.2
     done
-    echo "dashboard: FAILED to restart (pid 未存活, 详见 ${DASH_LOG})" >&2
     return 1
 }
 
@@ -595,9 +415,6 @@ start() {
     done
     if [ -f "$DATA_DIR/releases/.pending.json" ]; then
         dsh_payload recover >> "$LOG" 2>&1 || return 1
-    fi
-    if [ ! -L "$DATA_DIR/releases/current" ]; then
-        dsh_payload migrate >> "$LOG" 2>&1 || return 1
     fi
     start_dashboard || return 1
     start_proxy || return 1
@@ -631,292 +448,12 @@ stop_dsh() {
 stop() {
     stop_managed "$PROXY_PID" "$PROXY_SRC"
     stop_managed "$DASH_PID" 'cmd/dashboard.js'
+    # 网关和控制台在退出时分别释放自己的 Unix socket。
     stop_dsh
 }
 
-# 校验 tar.gz 归档安全性: 先写入临时列表文件再 grep, 免疫 pipefail 下 grep -q
-# 提前关闭管道触发上游 tar SIGPIPE(141) 导致 if 误判为 false 的安全绕过.
-_verify_tar_archive() {
-    local arc="$1" label="$2" work_dir="$3"
-    local vlist="${work_dir}/tar_v.list"
-    local nlist="${work_dir}/tar_n.list"
-    if ! tar -tvzf "${arc}" > "${vlist}" 2>/dev/null; then
-        echo "ERROR: ${label} 归档损坏或不是合法 gzip 归档, 拒绝解包" >&2
-        return 1
-    fi
-    if [ ! -s "${vlist}" ]; then
-        echo "ERROR: ${label} 归档为空, 拒绝解包" >&2
-        return 1
-    fi
-    # 拒绝符号链接(l)、硬链接(h)、设备节点(b/c)、FIFO(p)
-    if grep -qE '^[lhbcp]' "${vlist}"; then
-        echo "ERROR: ${label} 归档包含符号链接/硬链接或特殊设备条目, 拒绝解包" >&2
-        return 1
-    fi
-    if ! tar -tzf "${arc}" > "${nlist}" 2>/dev/null; then
-        echo "ERROR: 无法读取 ${label} 路径列表, 拒绝解包" >&2
-        return 1
-    fi
-    # 拒绝绝对路径及任意位置的 .. 路径段 (含末尾 /..)
-    if grep -qE '(^/|(^|/)\.\.(/|$))' "${nlist}"; then
-        echo "ERROR: ${label} 归档包含绝对路径或 .. 路径穿越条目, 拒绝解包" >&2
-        return 1
-    fi
-    rm -f "${vlist}" "${nlist}" 2>/dev/null || true
-    return 0
-}
-
-hot_apply() {
-    local fpk="${1:-}"
-    if [ -z "${fpk}" ]; then
-        echo "ERROR: 缺少 fpk 文件路径" >&2
-        return 1
-    fi
-    # 拒绝含 .. 路径段、非 .fpk 后缀或符号链接 (防 sudoers 通配符 * 路径穿越)
-    case "${fpk}" in
-        *../*|*/..|..)
-            echo "ERROR: 拒绝含 .. 的路径: ${fpk}" >&2
-            return 1
-            ;;
-        *.fpk|*.FPK) ;;
-        *)
-            echo "ERROR: 仅支持 .fpk 文件: ${fpk}" >&2
-            return 1
-            ;;
-    esac
-    if [ -L "${fpk}" ] || [ ! -f "${fpk}" ]; then
-        echo "ERROR: fpk 文件不存在或为符号链接: ${fpk}" >&2
-        return 1
-    fi
-    local real_fpk
-    real_fpk="$(realpath -e "${fpk}" 2>/dev/null || true)"
-    if [ -z "${real_fpk}" ] || [ ! -f "${real_fpk}" ]; then
-        echo "ERROR: 无法解析 fpk 真实路径: ${fpk}" >&2
-        return 1
-    fi
-    # 当经由 dsh 服务账号通过 sudoers 调用时, 强制校验真实路径位于允许的更新目录内,
-    # 防止利用 sudoers 通配符 * 跨目录指向 /tmp 等不受信任位置.
-    if [ "${SUDO_USER:-}" = "${APP_NAME}" ]; then
-        local allowed_hit=0 cand_dir real_dir
-        local -a allowed_dirs=("${DSH_HOME}/update")
-        [ -n "${WORK_HOME}" ] && allowed_dirs+=("${WORK_HOME}/update")
-        if [ -f "${DATA_DIR}/update-dir.conf" ]; then
-            cand_dir="$(head -n 1 "${DATA_DIR}/update-dir.conf" 2>/dev/null | tr -d '\r\n')"
-            [ -n "${cand_dir}" ] && allowed_dirs+=("${cand_dir}")
-        fi
-        for cand_dir in "${allowed_dirs[@]}"; do
-            real_dir="$(realpath -e "${cand_dir}" 2>/dev/null || true)"
-            [ -n "${real_dir}" ] || continue
-            case "${real_fpk}" in
-                "${real_dir}"/*)
-                    allowed_hit=1
-                    break
-                    ;;
-            esac
-        done
-        if [ "${allowed_hit}" -ne 1 ]; then
-            echo "ERROR: fpk 真实路径不在允许的更新目录内: ${real_fpk}" >&2
-            return 1
-        fi
-    fi
-    fpk="${real_fpk}"
-
-    log "hot-apply: 开始执行原地热安装: ${fpk}"
-    # 临时目录: mktemp 生成不可预测名 (防 /tmp 预置同名目录劫持)
-    local tmp_dir
-    tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/dsh_hotapply.XXXXXX")" || {
-        echo "ERROR: 无法创建临时目录" >&2
-        return 1
-    }
-
-    # 0. 归档安全校验: hot-apply 以 root (sudo) 解包, 含绝对路径 / .. / 符号链接
-    #    的条目可把文件写到 /etc 等任意位置; 首次解包前先完整校验条目表, 命中即拒绝.
-    if ! _verify_tar_archive "${fpk}" "fpk" "${tmp_dir}"; then
-        rm -rf "${tmp_dir}"
-        return 1
-    fi
-
-    # 1. 解压 fpk 外层归档提取 app.tgz, cmd, manifest
-    if ! tar -zxf "${fpk}" --no-same-owner -C "${tmp_dir}" 2>/dev/null; then
-        echo "ERROR: 解包 fpk 失败" >&2
-        rm -rf "${tmp_dir}"
-        return 1
-    fi
-
-    # 2. 停服务前先完成产物校验: 校验失败时服务保持运行, 不让应用停在停止态.
-    #    app.tgz 同样以 root 解包到 target, 条目越界/符号链接校验不可省.
-    local target_dir="${APP_DIR}/target"
-    if [ -d "${target_dir}" ] && [ ! -f "${tmp_dir}/app.tgz" ]; then
-        echo "ERROR: fpk 内缺少 app.tgz, 无法覆盖产物 (服务未停止)" >&2
-        rm -rf "${tmp_dir}"
-        return 1
-    fi
-    if [ -f "${tmp_dir}/app.tgz" ] && ! _verify_tar_archive "${tmp_dir}/app.tgz" "app.tgz" "${tmp_dir}"; then
-        echo "ERROR: app.tgz 校验未通过, 已中止 (服务未停止)" >&2
-        rm -rf "${tmp_dir}"
-        return 1
-    fi
-
-    if [ ! -L "$DATA_DIR/releases/current" ]; then
-        dsh_payload migrate || return 1
-    fi
-    # 3. 停服务: 走应用中心官方生命周期 (fnOS 依据自身记录显示 启用/停用 按钮,
-    #    内部 stop 会让应用中心状态与实际进程脱节 → 热安装后按钮停在"启用").
-    #    hot-apply 经 sudo 以 root 运行, 直接调用 appcenter-cli; 失败回退内部 stop.
-    if ! appcenter-cli stop dsh 2>/dev/null; then
-        stop
-    fi
-
-    # 4. 覆盖 target 目录应用产物 (server / ui / config)
-    #    先在同卷暂存目录完整解压并校验退出码, 再逐顶层项替换 (不残留旧版废弃文件, 不碰 app.sock).
-    if [ -d "${target_dir}" ] && [ -f "${tmp_dir}/app.tgz" ]; then
-        log "hot-apply: 覆盖解压 app.tgz 到 ${target_dir} ..."
-        local real_target stage_dir old_dir entry base
-        real_target="$(readlink -f "${target_dir}" 2>/dev/null || printf '%s' "${target_dir}")"
-        stage_dir="${real_target}/.hotapply_stage.$$"
-        old_dir="${real_target}/.hotapply_old.$$"
-        rm -rf "${stage_dir}" "${old_dir}" 2>/dev/null || true
-        mkdir -p "${stage_dir}" "${old_dir}"
-        if ! tar -zxf "${tmp_dir}/app.tgz" --no-same-owner -C "${stage_dir}"; then
-            rm -rf "${stage_dir}" "${old_dir}" "${tmp_dir}"
-            log "hot-apply: ERROR 解压 app.tgz 失败 (原产物未改动)"
-            echo "ERROR: 解压 app.tgz 失败" >&2
-            return 1
-        fi
-        for entry in "${stage_dir}"/* "${stage_dir}"/.[!.]*; do
-            [ -e "${entry}" ] || continue
-            base="$(basename "${entry}")"
-            if [ -e "${real_target}/${base}" ] || [ -L "${real_target}/${base}" ]; then
-                mv "${real_target}/${base}" "${old_dir}/${base}" 2>/dev/null || rm -rf "${real_target}/${base}"
-            fi
-            mv "${entry}" "${real_target}/${base}"
-        done
-        rm -rf "${stage_dir}" "${old_dir}" 2>/dev/null || true
-        # fpk 内文件属主是构建机 uid (如 1001), 必须在启动前统一归属为服务账号,
-        # 否则 dsh 账号对产物无写权限 → 0.0.0.0 webserver 补丁 open("w") 报 EACCES,
-        # 补丁缺失 → 上游 wildcard 校验拒绝 0.0.0.0 绑定 → dsh 启动失败.
-        # ⚠️ target 是指向 /volN/@appcenter/dsh 的软链; GNU chown -R 默认不解引用
-        # 命令行参数里的软链 (只改链本身) → 必须用 -RH 或先 readlink 解析真实路径.
-        if id dsh >/dev/null 2>&1; then
-            chown -RH dsh:dsh "${target_dir}" 2>/dev/null || true
-        fi
-        # 归位后按权限位再校验一次: 任意文件对服务账号不可读即视为安装异常
-        if [ "$(id -u)" -eq 0 ] && id dsh >/dev/null 2>&1; then
-            local unreadable
-            unreadable=$(sudo -u dsh test -r "$DSH_JS" 2>&1; echo $?)
-            if [ "${unreadable}" != "0" ]; then
-                log "hot-apply: WARN 覆盖后属主/权限异常 (dsh 无法读取 bin.js), 继续尝试启动"
-            fi
-        fi
-    else
-        log "hot-apply: WARN 未找到 app.tgz, 跳过产物覆盖"
-    fi
-
-    # 5. 同步更新 cmd/ 下的脚本与 manifest
-    # ⚠️ 本脚本正在运行, 绝不能用 cp 原地覆盖 cmd/main: bash 按文件偏移逐行读取
-    # 脚本, 原地改写会让解释器读到错乱内容 (表现为执行中途莫名退出/语法错).
-    # 改为先落到同目录临时名, 再用 mv 原子替换目录项 —— 运行中的进程仍持有旧
-    # inode, 不受影响, 下次执行才用新文件.
-    if [ -d "${tmp_dir}/cmd" ]; then
-        for f in "${tmp_dir}"/cmd/*; do
-            [ -f "$f" ] || continue
-            local base dest
-            base="$(basename "$f")"
-            dest="${CMD_DIR}/${base}"
-            # 目标若是符号链接 (本地攻击者可预置), mv 会顺着链接覆盖任意文件 → 跳过
-            if [ -L "${dest}" ]; then
-                log "hot-apply: WARN ${dest} 是符号链接, 跳过替换"
-                continue
-            fi
-            rm -f "${dest}.newtmp" 2>/dev/null || true
-            cp -f "$f" "${dest}.newtmp" 2>/dev/null || { log "hot-apply: WARN 复制 ${base} 失败"; continue; }
-            chmod 755 "${dest}.newtmp" 2>/dev/null || true
-            mv -f "${dest}.newtmp" "${dest}" 2>/dev/null || { rm -f "${dest}.newtmp"; log "hot-apply: WARN 替换 ${base} 失败"; }
-        done
-    fi
-    if [ -f "${tmp_dir}/manifest" ]; then
-        if [ -L "${APP_DIR}/manifest" ]; then
-            log "hot-apply: WARN ${APP_DIR}/manifest 是符号链接, 跳过替换"
-        else
-            rm -f "${APP_DIR}/manifest.newtmp" 2>/dev/null || true
-            cp -f "${tmp_dir}/manifest" "${APP_DIR}/manifest.newtmp" 2>/dev/null \
-                && mv -f "${APP_DIR}/manifest.newtmp" "${APP_DIR}/manifest" 2>/dev/null \
-                || { rm -f "${APP_DIR}/manifest.newtmp"; log "hot-apply: WARN 替换 manifest 失败"; }
-        fi
-    fi
-
-    rm -rf "${tmp_dir}"
-    rm -f "${DATA_DIR}/.runtime-compat.sig" 2>/dev/null || true
-    # hot-apply 以 root 运行时 log() 可能新建 app.log, 归还属主避免 dsh 账号后续 EACCES
-    if [ "$(id -u)" -eq 0 ] && id dsh >/dev/null 2>&1; then
-        chown dsh:dsh "${LOG}" 2>/dev/null || true
-    fi
-    log "hot-apply: 产物覆盖完成，重新启动服务 ..."
-
-    # 6. 启动服务: 优先走应用中心官方 start (fnOS 状态同步, 按钮/判活不再脱节);
-    #    appcenter-cli 失败时回退到以 dsh 身份直启 (避免 root 身份残留占用端口).
-    local ret=0
-    _hot_start() {
-        if appcenter-cli start dsh >/dev/null 2>&1; then
-            # 应用中心 start 为异步分发, 轮询等待服务真正起来
-            local w=0
-            while [ "${w}" -lt 20 ]; do
-                if status >/dev/null; then
-                    return 0
-                fi
-                sleep 1; w=$((w + 1))
-            done
-            return 1
-        fi
-        if [ "$(id -u)" -eq 0 ] && id dsh >/dev/null 2>&1; then
-            su -s /bin/bash dsh -c "${CMD_DIR}/main start"
-        else
-            start
-        fi
-    }
-    _hot_start
-    ret=$?
-    if [ $ret -ne 0 ]; then
-        # 重试一次: 覆盖后残留的属主/端口问题可在这一轮自愈, 避免服务停在停止态
-        # 需要用户手动去应用中心点启动 (真机踩过)
-        log "hot-apply: 首次启动失败, 清理后重试一次 ..."
-        sleep 2
-        if [ -d "${APP_DIR}/target" ] && id dsh >/dev/null 2>&1; then
-            chown -RH dsh:dsh "${APP_DIR}/target" 2>/dev/null || true
-        fi
-        fuser -k "${DSH_PORT}/tcp" 2>/dev/null || true
-        sleep 1
-        _hot_start
-        ret=$?
-    fi
-    if [ $ret -eq 0 ]; then
-        log "hot-apply: 热安装完成，服务运行正常"
-        # 面板进程是独立 node 进程, 仍在跑覆盖前的旧代码 (cmd/dashboard.js 已被新包替换).
-        # 不重启就看不到新面板功能 → hot-apply 成功后一并重启面板.
-        log "hot-apply: 重启管理面板以加载新版本 ..."
-        # 必须以 dsh 用户重启: hot-apply 本身以 root (sudo) 运行, 若直接在此调用,
-        # 面板进程会变成 root 属主 → 后续写数据区/日志出现 EACCES.
-        local dash_out="" dash_rc=0
-        if [ "$(id -u)" -eq 0 ] && id dsh >/dev/null 2>&1; then
-            dash_out="$(su -s /bin/bash dsh -c "${CMD_DIR}/main restart-dashboard" 2>&1)" || dash_rc=$?
-        else
-            dash_out="$(restart_dashboard 2>&1)" || dash_rc=$?
-        fi
-        [ -n "${dash_out}" ] && log "hot-apply: ${dash_out}"
-        [ "${dash_rc}" -ne 0 ] && log "hot-apply: WARN 面板重启失败 rc=${dash_rc} (可稍后在面板点「重启面板」或去应用中心重启)"
-        echo "hot-apply: success"
-    else
-        # 失败时把 dsh 的启动错误摘要一并落 app.log, 面板「日志」页即可直接看到根因
-        local err_summary
-        err_summary=$(tail -n 40 "${DSH_LOG}" 2>/dev/null | grep -E 'Error|error|failed|Failed|EACCES|EADDRINUSE' | head -5 | tr '\n' ' ')
-        log "hot-apply: 服务重启失败 — ${err_summary:-无错误摘要, 请查看 dsh.log}"
-        echo "hot-apply: failed" >&2
-    fi
-    return $ret
-}
-
 status() {
-    if managed_pid "$DASH_PID" 'cmd/dashboard.js' >/dev/null && managed_pid "$PROXY_PID" "$PROXY_SRC" >/dev/null && [ -S "$SOCK_PATH" ]; then
+    if managed_pid "$DASH_PID" 'cmd/dashboard.js' >/dev/null && managed_pid "$PROXY_PID" "$PROXY_SRC" >/dev/null && [ -S "$SOCK_PATH" ] && [ -S "$DASH_SOCKET" ]; then
         echo "dsh console: running"
         return 0
     fi
@@ -925,7 +462,7 @@ status() {
 }
 
 case "${1:-}" in
-    start|restart|start-dsh|rollback|start-dashboard|restart-dashboard|hot-apply)
+    start|restart|start-dsh|rollback|start-dashboard|restart-dashboard)
         dsh_setup_node || exit 1 ;;
 esac
 
@@ -940,6 +477,5 @@ case "${1:-}" in
     stop-dashboard) stop_managed "$DASH_PID" 'cmd/dashboard.js' ;;
     start-dashboard) start_dashboard ;;
     restart-dashboard) restart_dashboard ;;
-    hot-apply) shift; hot_apply "$@" ;;
-    *) echo "usage: $0 {start|stop|status|restart|start-dsh|stop-dsh|rollback|start-dashboard|stop-dashboard|restart-dashboard|hot-apply <fpk>}"; exit 1 ;;
+    *) echo "usage: $0 {start|stop|status|restart|start-dsh|stop-dsh|rollback|start-dashboard|stop-dashboard|restart-dashboard}"; exit 1 ;;
 esac

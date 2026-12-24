@@ -24,9 +24,8 @@ jobs:
           node-version: '26.15.1'
           cache: npm
           cache-dependency-path: design-preview/package-lock.json
-      - name: Build and verify fnOS packages
+      - name: Build and verify x86 iframe FPK
         env:
-          RELEASE_TAG: ${{ inputs.release_tag }}
           FNPACK_URL: ${{ secrets.FNPACK_URL }}
         run: |
           set -euo pipefail
@@ -34,16 +33,14 @@ jobs:
           curl -fsSL --retry 3 -o "$FNPACK_BIN" "${FNPACK_URL:-https://static2.fnnas.com/fnpack/fnpack-1.2.1-linux-amd64}"
           chmod +x "$FNPACK_BIN"
           bash scripts/build-x86-offline.sh
-          if [ -n "$RELEASE_TAG" ]; then
-            cd dashboard-app
-            "$FNPACK_BIN" build -d .
-            mv dsh-dashboard.fpk "../dist-fpk/dsh-dashboard-v$(cat VERSION).fpk"
-          fi
+          echo "FPK_NAME=dsh-$(cat VERSION)-iframe-x86.fpk" >> "$GITHUB_ENV"
         shell: bash
       - uses: actions/upload-artifact@v4
         with:
           name: dsh-fpk-x86-${{ github.sha }}
-          path: dist-fpk/
+          path: |
+            dist-fpk/${{ env.FPK_NAME }}
+            dist-fpk/${{ env.FPK_NAME }}.sha256
           retention-days: 14
           if-no-files-found: error
   release:
@@ -67,4 +64,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$TAG" = "v$(cat VERSION)"
-          gh release create "$TAG" dist-fpk/* --target "$GITHUB_SHA" --title "$TAG" --generate-notes --latest
+          cd dist-fpk
+          pkg="dsh-${TAG#v}-iframe-x86.fpk"
+          sha256sum -c "$pkg.sha256"
+          gh release create "$TAG" "$pkg" "$pkg.sha256" --target "$GITHUB_SHA" --title "$TAG" --generate-notes --latest

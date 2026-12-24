@@ -1,30 +1,10 @@
-# 🐳 DeepSeek Harness 上架飞牛 fnOS 应用中心
+# 🐳 DeepSeek Harness 飞牛 fnOS 版
 
-> **DeepSeek Harness（dsh）**—— DeepSeek 官方 agent 框架的浏览器 UI，现已打包成飞牛 fnOS 应用，**离线安装、免联网**。
+DeepSeek Harness（dsh）是 DeepSeek 推出的开源 AI Agent 框架，可在 NAS 工作区处理文件、编写代码和运行命令。
 
-![上游版本](https://img.shields.io/badge/upstream-v0.2.2--rc.3-1E88E5)
-![fnOS 版本](https://img.shields.io/github/v/release/FateLightX/deepseek-harness-fnos?label=fnOS&color=0A5D9C)
+## 安装和使用
 
----
-
-## ✨ 这是什么？
-
-**DeepSeek Harness** 是 DeepSeek 官方推出的 **AI agent 框架**。不只是聊天——它能在你指定的工作空间里**自主执行任务**（写代码、跑命令、分析文件、操作系统等）。
-
-本应用把它做成了飞牛 fnOS 应用：
-
-- ✅ **在线更新**：安装轻量 FPK 后，在桌面控制台下载 dsh 运行包
-- ✅ **局域网直连**：装完直接用手机/电脑浏览器访问 `http://<NAS_IP>:28000`
-- ✅ **桌面图标**：fnOS 桌面上直接点开即可用
-- ✅ **自带网络代理**：访问 GitHub 等超时时，可在安装向导/应用设置里填代理（IP + 端口）解决
-- ✅ **数据保留**：升级/重装不丢你的工作空间、会话、API Key
-
----
-
-## 📦 安装
-
-1. 在 **飞牛应用中心** 搜索 `DeepSeek Harness`，或从项目 [GitHub Release](https://github.com/FateLightX/deepseek-harness-fnos/releases) 下载 `dsh-<version>.fpk` 手动安装
-2. 安装向导填 **DeepSeek API Key**（`sk-` 开头，可从 [platform.deepseek.com](https://platform.deepseek.com) 获取；**可留空**，之后在应用内配置）
-3. 装完在桌面上点开 DSH 图标，或手机/电脑浏览器访问 `http://<NAS_IP>:28000`
-
-> 依赖：fnOS `nodejs_v26` 和 `bunjs`。
+1. 在 x86_64 飞牛 NAS 上安装 `nodejs_v26`（26.13.1 及以上的 26.x）和 `bunjs`。
+2. 从 [GitHub Releases](https://github.com/FateLightX/deepseek-harness-fnos/releases/latest) 下载 `dsh-<版本>-iframe-x86.fpk`，在应用中心手动安装。向导可填写 DeepSeek API Key 和出站代理。
+3. 打开桌面控制台，点击「安装 dsh」。首次安装需要联网下载运行包。
+4. 服务就绪后，点击「打开 DeepSeek Harness」，或登录 fnOS 后在浏览器访问 `/app/dsh`。

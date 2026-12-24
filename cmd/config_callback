@@ -1,10 +1,12 @@
 #!/bin/bash
-# config_callback — 保存 fnOS 应用设置页配置 (网络代理 + FN Connect ID)
+# config_callback — 保存 fnOS 应用设置页配置 (网络代理、GitHub 令牌)
 # fnOS 设置页保存时运行. 字段为裸 env var (无 wizard_ 前缀, 与 install 向导不同).
 # 代理: 由 proxy_ip + proxy_port 拼成 PROXY=http://IP:port; 两者都填才更新; 留空保留当前值.
-# FN Connect ID: 只填 ID (如 techysy), 自动拼成 <id>.fnos.net + fnos.net 两个信任域写入
-#   trusted_hosts.conf; 覆盖 https://<id>.fnos.net/ 与 https://fnos.net/<id> 两种 FN Connect 域名.
+set +x
 set -uo pipefail
+# fnOS 将密码字段作为环境变量传入，先收回到当前 shell，避免后续子进程继承。
+update_token="${github_token:-}"
+unset github_token
 
 APP_NAME="${TRIM_APPNAME:-dsh}"
 APP_DIR="${TRIM_APPDEST:-/var/apps/${APP_NAME}}"
@@ -29,8 +31,17 @@ fi
 LOG="${DATA_DIR}/config.log"
 DSH_HOME="${DATA_DIR}/dsh_home"
 
-mkdir -p "${DSH_HOME}" 2>/dev/null
-echo "[$(date '+%F %T')] config_callback start (user=$(id -un)) proxy_ip='${proxy_ip:-}' proxy_port='${proxy_port:-}' fnos_id='${fnos_id:-}'" >> "${LOG}"
+mkdir -p "${DSH_HOME}" || exit 1
+
+# 独立于共享工作区及 dsh 的 .env。留空时不触碰原配置。
+if [ -n "$update_token" ]; then
+    if ! printf '%s' "$update_token" | python3 "$(dirname "$0")/payload.py" configure-token "$DATA_DIR"; then
+        echo '保存 GitHub 令牌失败，请检查输入和数据目录权限' >&2
+        exit 1
+    fi
+fi
+unset update_token
+echo "[$(date '+%F %T')] config_callback start (user=$(id -un)) proxy_ip='${proxy_ip:-}' proxy_port='${proxy_port:-}'" >> "${LOG}"
 
 # 组装代理: 仅当 IP 和端口都填了才写 (留空保留当前 proxy.conf, 不置空)
 if [ -n "${proxy_ip:-}" ] && [ -n "${proxy_port:-}" ]; then
@@ -40,41 +51,6 @@ if [ -n "${proxy_ip:-}" ] && [ -n "${proxy_port:-}" ]; then
     echo "[$(date '+%F %T')] updated proxy.conf: http://${proxy_ip}:${proxy_port}" >> "${LOG}"
 else
     echo "[$(date '+%F %T')] proxy ip/port empty; keep current proxy.conf" >> "${LOG}"
-fi
-
-# 保存 FN Connect ID 自动拼信任域到 trusted_hosts.conf (每行一个 hostname; 留空保留当前值)
-# 只填 ID (如 techysy) → 生成三个信任域:
-#   <id>.fnos.net        (https://<id>.fnos.net/)
-#   dsh.<id>.fnos.net    (https://dsh.<id>.fnos.net/ — FN Connect 应用子域)
-#   fnos.net             (https://fnos.net/<id>)
-if [ -n "${fnos_id:-}" ]; then
-    FN_ID="$(printf '%s' "${fnos_id}" | tr -d '[:space:]' | sed -E 's#^https?://##; s#/$##; s#\.fnos\.net$##')"
-    if [ -n "${FN_ID}" ]; then
-        {
-            printf '%s\n' "${FN_ID}.fnos.net"
-            printf '%s\n' "dsh.${FN_ID}.fnos.net"
-            printf '%s\n' "fnos.net"
-        } > "${DSH_HOME}/trusted_hosts.conf" 2>/dev/null
-        chmod 600 "${DSH_HOME}/trusted_hosts.conf" 2>/dev/null
-        chown "${APP_NAME:-dsh}:${APP_NAME:-dsh}" "${DSH_HOME}/trusted_hosts.conf" 2>/dev/null || true
-        echo "[$(date '+%F %T')] updated trusted_hosts.conf: ${FN_ID}.fnos.net + dsh.${FN_ID}.fnos.net + fnos.net (FN ID: ${FN_ID})" >> "${LOG}"
-    else
-        echo "[$(date '+%F %T')] fnos_id empty after normalize; keep current trusted_hosts.conf" >> "${LOG}"
-    fi
-else
-    echo "[$(date '+%F %T')] fnos_id empty; keep current trusted_hosts.conf" >> "${LOG}"
-fi
-
-# 保存自定义域名 (DDNS) 到 trusted_hosts.conf (追加, 不覆盖 FN ID 生成)
-if [ -n "${custom_domain:-}" ]; then
-    CUSTOM_DOMAIN="$(printf '%s' "${custom_domain}" | tr -d '[:space:]' | sed -E -e 's#^https?://##' -e 's#/$##')"
-    if [ -n "${CUSTOM_DOMAIN}" ]; then
-        touch "${DSH_HOME}/trusted_hosts.conf" 2>/dev/null
-        printf '%s\n' "${CUSTOM_DOMAIN}" >> "${DSH_HOME}/trusted_hosts.conf" 2>/dev/null
-        chmod 600 "${DSH_HOME}/trusted_hosts.conf" 2>/dev/null
-        chown "${APP_NAME:-dsh}:${APP_NAME:-dsh}" "${DSH_HOME}/trusted_hosts.conf" 2>/dev/null || true
-        echo "[$(date '+%F %T')] saved custom domain to trusted_hosts.conf: ${CUSTOM_DOMAIN}" >> "${LOG}"
-    fi
 fi
 
 echo "[$(date '+%F %T')] config_callback done" >> "${LOG}"

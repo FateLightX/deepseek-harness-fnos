@@ -1,37 +1,7 @@
 #!/bin/bash
-# uninstall_callback — 清理运行时数据, 但保留用户数据(工作空间/配置)
-# 重要: 不删除 dsh_home (含工作空间 profiles/storages、API Key .env、代理 proxy.conf 等用户数据).
-# 只清理运行时临时文件(日志/pid/配置回显缓存).
+# 保留工作区和设置，只清理运行时临时文件。
 set -uo pipefail
-APP_NAME="${TRIM_APPNAME:-dsh}"
-APP_DIR="${TRIM_APPDEST:-/var/apps/${APP_NAME}}"
-APP_VOL=""
-if [ -n "${TRIM_PKGVAR:-}" ]; then
-    DATA_DIR="${TRIM_PKGVAR}"
-else
-    if [ -L "${APP_DIR}/home" ]; then
-        APP_HOME="$(readlink -f "${APP_DIR}/home")"
-        APP_VOL="$(printf '%s' "${APP_HOME}" | sed -n 's#^\(/vol[^/]*\)/.*#\1#p')"
-    fi
-    if [ -z "${APP_VOL}" ]; then
-        APP_VOL="$(printf '%s' "${APP_DIR}" | sed -n 's#^\(/vol[^/]*\)/.*#\1#p')"
-    fi
-    if [ -n "${APP_VOL}" ]; then
-        DATA_DIR="${APP_VOL}/@appdata/${APP_NAME}"
-    else
-        DATA_DIR="${APP_DIR}/var"
-    fi
-fi
-# APP_VOL 由 APP_DIR 提取 (同卷), 不写死 /vol4
-
-# 只清理运行时日志与 pid, 保留 dsh_home 用户数据 (工作空间/会话/API Key/代理)
-# 先停管理面板 (main stop 不杀它, 卸载/重装场景必须显式停)
-if [ -f "${DATA_DIR}/dashboard.pid" ]; then
-    kill "$(cat "${DATA_DIR}/dashboard.pid")" 2>/dev/null
-fi
-pkill -f "cmd/dashboard.js" 2>/dev/null || true
-rm -f "${DATA_DIR}"/*.log "${DATA_DIR}"/*.pid 2>/dev/null || true
-
-# 保留 dsh_home (工作空间 profiles/storages + .env + proxy.conf)
-# 用户重新安装或升级后数据仍在.
-exit 0
+source "$(dirname "$0")/runtime_env.sh" || exit 1
+for name in app.log proxy.log dashboard.log dsh.log config.log install.log proxy.pid dashboard.pid dsh.pid; do
+    unlink "$DATA_DIR/$name" 2>/dev/null || true
+done

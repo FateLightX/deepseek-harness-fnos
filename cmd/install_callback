@@ -25,37 +25,6 @@ if [ -n "${wizard_proxy_ip:-}" ] && [ -n "${wizard_proxy_port:-}" ]; then
     echo "[$(date '+%F %T')] saved wizard proxy to proxy.conf: http://${wizard_proxy_ip}:${wizard_proxy_port}" >> "${LOG}"
 fi
 
-# 保存安装向导填的 FN Connect ID 自动拼信任域到 trusted_hosts.conf (每行一个 hostname; 留空保留当前值)
-if [ -n "${wizard_fnos_id:-}" ]; then
-    FN_ID="$(printf '%s' "${wizard_fnos_id}" | tr -d '[:space:]' | sed -E 's#^https?://##; s#/$##; s#\.fnos\.net$##')"
-    if [ -n "${FN_ID}" ]; then
-        {
-            printf '%s\n' "${FN_ID}.fnos.net"
-            printf '%s\n' "dsh.${FN_ID}.fnos.net"
-            printf '%s\n' "fnos.net"
-        } > "${DSH_HOME}/trusted_hosts.conf" 2>/dev/null
-        chmod 600 "${DSH_HOME}/trusted_hosts.conf" 2>/dev/null
-        chown "${APP_NAME:-dsh}:${APP_NAME:-dsh}" "${DSH_HOME}/trusted_hosts.conf" 2>/dev/null || true
-        echo "[$(date '+%F %T')] saved wizard FN ID to trusted_hosts.conf: ${FN_ID}.fnos.net + dsh.${FN_ID}.fnos.net + fnos.net" >> "${LOG}"
-    else
-        echo "[$(date '+%F %T')] wizard_fnos_id empty after normalize; keep current trusted_hosts.conf" >> "${LOG}"
-    fi
-else
-    echo "[$(date '+%F %T')] wizard_fnos_id empty; keep current trusted_hosts.conf" >> "${LOG}"
-fi
-
-# 保存安装向导填的自定义域名 (DDNS) 到 trusted_hosts.conf (追加, 不覆盖 FN ID 生成)
-if [ -n "${wizard_custom_domain:-}" ]; then
-    CUSTOM_DOMAIN="$(printf '%s' "${wizard_custom_domain}" | tr -d '[:space:]' | sed -E -e 's#^https?://##' -e 's#/$##')"
-    if [ -n "${CUSTOM_DOMAIN}" ]; then
-        touch "${DSH_HOME}/trusted_hosts.conf" 2>/dev/null
-        printf '%s\n' "${CUSTOM_DOMAIN}" >> "${DSH_HOME}/trusted_hosts.conf" 2>/dev/null
-        chmod 600 "${DSH_HOME}/trusted_hosts.conf" 2>/dev/null
-        chown "${APP_NAME:-dsh}:${APP_NAME:-dsh}" "${DSH_HOME}/trusted_hosts.conf" 2>/dev/null || true
-        echo "[$(date '+%F %T')] saved wizard custom domain to trusted_hosts.conf: ${CUSTOM_DOMAIN}" >> "${LOG}"
-    fi
-fi
-
 # ── Web 终端适配: 服务账号登录 shell 修正 (0.1.7 侧边栏终端) ──
 # 0.1.7 起 web 侧边栏终端按系统用户的 passwd 登录 shell spawn PTY; fnOS 服务账号
 # 默认 shell=/usr/sbin/nologin, 终端打开即 "This account is currently not available."

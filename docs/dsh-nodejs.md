@@ -13,4 +13,4 @@ npm --version
 npx --version
 ```
 
-详见 [运行包构建和迁移](packaging-fpk.md) 与 [Agent 命令](dsh-nodejs-commands.md)。
+详见 [运行包构建和升级](packaging-fpk.md) 与 [Agent 命令](dsh-nodejs-commands.md)。

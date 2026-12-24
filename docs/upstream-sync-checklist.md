@@ -1,240 +1,33 @@
-# 🔁 同步上游后检查清单（dsh）
+# 同步上游后的检查清单
 
-> **目的**：每次同步上游（`@deepseek-ai/dsh` 升级 / 重装 fpk / npm install 覆盖 node_modules）后，
-> 逐项核对本地增强是否还在。上游升级会覆盖 node_modules 与前端产物，**所有 patch 都可能被冲掉**，
-> 按此清单验证可避免「老问题复发」。
+每次更新 `@deepseek-ai/dsh`、重新安装运行包或升级 FPK 后，按下面的范围验证 x86 iframe 版本。
 
-## 背景
+## 运行包
 
-本项目对上游 dsh 有多处**本地补丁**，它们不在上游仓库里，npm install 或同步上游后默认丢失：
+1. 核对 `app/server/package.json` 和 `package-lock.json` 中的 dsh、Corepack 版本。
+2. 每日 `build-payload.yml` 会自动检查 npm 上游并构建、发布新版本；也可在 Linux x86_64 上运行 `bash scripts/build-payload.sh`。预发布阶段默认跟踪 `next`，稳定版跟踪 `latest`，可用 `DSH_NPM_TAG` 覆盖。同一 dsh 版本的适配修复需手动触发并递增 `revision`。
+3. 检查运行包包含 `payload.json`、锁文件、Corepack shims、Linux x86_64 原生依赖和 `@deepseek-ai/dsh/lib/bin.js`。运行包不能包含额外的 Node.js runtime。
+4. 发布 `runtime-v<版本>-r<修订号>` 时同时上传归档和 `.sha256` 文件。控制台的「检查更新」应能识别该版本。
 
-| # | 补丁 | 位置 | 失效症状 |
-|---|------|------|---------|
-| 1 | `crypto.randomUUID` polyfill | `dsh-web-frontend/dist/index.html` `<head>` | `crypto.randomUUID is not a function`，页面白屏/报错 |
-| 2 | 0.3 Authentication Provider 放行 | `dsh-host-authentication-token/lib/index.js`（Provider 返回 `connection.browserPeer`） | 桌面入口 / API 401，提示 reopen launch URL |
-| 3 | `--trusted-host` 默认加 `fnos.net` | `cmd/main` | FN Connect 域名访问 API 403 |
-| 4 | `trusted_hosts.conf` 自动清理非法格式 | `cmd/main` | 带 `http://`/尾斜杠条目致整个信任列表加载失败 → 全 403 |
-| 5 | 局域网直连：`--trusted-host <LAN IP>` | `cmd/main` | 局域网访问 API 403 |
+## FPK 与系统依赖
 
-## 同步上游后检查项
+1. 核对 `VERSION` 与 `manifest` 的版本一致，且 `platform = x86`、`install_dep_apps = nodejs_v26:bunjs`。
+2. 运行 `bash scripts/build-x86-offline.sh`。最终产物只应有 `dsh-<版本>-iframe-x86.fpk` 和同名 `.sha256`。
+3. 解包检查 `app/ui/config` 只有 `dsh.Application`，类型为 `iframe`，`url` 与 `gatewayPrefix` 都是 `/app/dsh`，没有 `port`。
+4. 解包检查 FPK 不包含 `dashboard-app`、独立 URL 入口或 Node.js runtime。控制台静态文件位于 `app/ui/console`。
 
-### 1. 检查补丁是否丢失（构建目录）
+## 安装后的实时验证
 
-```bash
-cd '/vol1/1000/fnOS App/build/dsh-fnos/app/server/node_modules/'
+1. 在 fnOS 应用中心覆盖安装 FPK。确认「应用设置 → 访问路径」只有 `/app/dsh`。
+2. 确认 dsh 进程只监听 `127.0.0.1:28000`，应用网关监听 `target/app.sock`，控制台监听 `console.sock` 且权限为 `0600`。不应有 `28001` 或其他管理端口。
+3. 点击 fnOS 桌面图标，确认亮色控制台显示运行时间、dsh 进程树 CPU、RSS 内存、系统依赖和更新状态。
+4. 在桌面 iframe 和浏览器新标签页分别打开 `/app/dsh`。前者应显示控制台，后者应显示 dsh 网页。检查 API、插件资源、WebSocket 和 SSE。
+5. 在「运行设置」填写 GitHub 令牌后再次检查更新。令牌只应出现在 `@appdata/dsh/github.token`，权限为 `0600`，日志和错误中不得打印令牌。
+6. 分别验证首次安装、下载取消、更新失败恢复和回滚。升级后确认 `releases/current`、`workspace.active`、工作区、凭据和现有 dsh 配置仍在。
 
-# [1] crypto polyfill
-grep -c 'randomUUID' @deepseek-ai/dsh-web-frontend/dist/index.html    # 期望 ≥1
+## 故障定位
 
-# [2] 0.3 Authentication Provider
-grep -c 'dsh-fnos: trust fence is the authentication boundary' \
-  @deepseek-ai/dsh-host-authentication-token/lib/index.js                         # 期望 1
-
-# [2b] 附件持久化 + webserver wildcard
-grep -c 'dsh-fnos: do not sync ancestor outside dsh home' \
-  @deepseek-ai/dsh-attachment-local/lib/index.js                                  # 期望 1
-grep -c 'dsh-fnos: allow 0.0.0.0 bind' \
-  @deepseek-ai/dsh-host-webserver/lib/index.js                                    # 期望 1
-
-# [2c] Corepack 随运行包交付
- test -s corepack/dist/corepack.js
-```
-
-### 2. 重建
-
-在 Linux x86_64 上运行 `bash scripts/build-payload.sh`，或运行 `build-payload.yml`，按 [打包指南](packaging-fpk.md) 验证运行包。
-
-### 3. 端到端验证（安装后）
-
-```bash
-# 3a. crypto polyfill 已注入（页面源码含 polyfill）
-curl -s http://<NAS_IP>:28000/ | grep -c randomUUID          # 期望 ≥1
-
-# 3b. 无 Cookie 打开根页面（0.3 Provider 放行，不应 401）
-curl -s -o /dev/null -w '%{http_code}\n' http://<NAS_IP>:28000/   # 期望 200
-
-# 3c. 信任围栏内 API 已过认证层（0.3 端点随版本变化，404/200 均可，不应 401）
-curl -s -o /dev/null -w '%{http_code}\n' \
-  -H 'Host: <NAS_IP>:28000' -H 'Origin: http://<NAS_IP>:28000' \
-  -H 'sec-fetch-site: same-origin' -H 'Content-Type: application/json' -d '{}' \
-  -X POST http://127.0.0.1:28000/api/__compat_probe           # 期望 404（不是 401）
-
-# 3d. trusted-host 列表含 LAN IP + fnos.net (注意: 现在用单个 --trusted-host flag 拼所有值,
-#     因为 dsh 的 --trusted-host <authority...> 是 variadic, 重复 flag 只保留最后一个)
-ps aux | grep 'dsh.*web' | grep -v grep | grep -oE 'trusted-host .*' | head -1
-# 期望单条 trusted-host 后跟所有值: <LAN IP> ... fnos.net ... dsh.<FNID>.fnos.net
-
-# 3e. WebSocket 握手验证 (公网/FN ID 域访问不再 403)
-#     期望 101 (不是 403): dsh.<FNID>.fnos.net
-curl -s -o /dev/null -w '%{http_code}\n' -m 5 \
-  -H 'Host: dsh.<FNID>.fnos.net' -H 'Origin: https://dsh.<FNID>.fnos.net' \
-  -H 'Connection: Upgrade' -H 'Upgrade: websocket' \
-  -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' \
-  http://127.0.0.1:28000/api/remote.mux
-
-# 3f. 浏览器实测: 打开 http://<NAS_IP>:28000, 设置页能加载模型/插件配置 (不白屏)
-```
-
-### 4. 版本号对齐
-
-检查 `VERSION` 与 `manifest` 的 FPK 版本相同。运行包单独核对 `payload.json`、`server/package-lock.json` 及 dsh 安装版本。系统提供 `nodejs_v26:bunjs`，运行包提供 Corepack。以下为历次上游同步记录。
-
-## 0.3.0-rc.4 同步预检结果（2026-12-18）
-
-> 对 npm `@deepseek-ai/dsh@0.3.0-rc.4` 及其 host / web / CUA 子包逐项核对：
-
-| 检查项 | rc.4 结果 | 处理 |
-|---|---|---|
-| Authentication Provider | `ctx.connection.authentication.register({ authenticate(request) {` 保留 | `cmd/patch_runtime_compat.js` 命中 |
-| 附件持久化 | `ensureDurableDirectory(home, parse(home).root)` 保留 | 统一补丁限制到 `home` 边界 |
-| webserver wildcard | `isWildcardAddress(parsed)` 校验保留 | 统一补丁放行 `0.0.0.0` |
-| Settings host mode | `SettingsDescribeMirror` 保留 | `patch_settings_memory.py` 写 native 标记 |
-| `--trusted-host` | `<authority...>` variadic 参数保留 | `cmd/main` 单 flag 拼所有值 |
-| CUA 平台门控 | `cua.patch.yml` 仍禁用非 darwin/win32 的 CUA UI 与原生 provider | Linux 不加载 macOS / Windows 实现 |
-
-本机构建前复核补丁锚点与依赖版本，完整构建结果见 `test log.md`。
-
-## 0.3.0-rc.3 同步预检结果（2026-12-16）
-
-> 对 npm `@deepseek-ai/dsh@0.3.0-rc.3` 及其 host / web / CUA 子包逐项核对：
-
-| 检查项 | rc.3 结果 | 处理 |
-|---|---|---|
-| Authentication Provider | `ctx.connection.authentication.register({ authenticate(request) {` 保留 | `cmd/patch_runtime_compat.js` 命中 |
-| 附件持久化 | `ensureDurableDirectory(home, parse(home).root)` 保留 | 统一补丁限制到 `home` 边界 |
-| webserver wildcard | `isWildcardAddress(parsed)` 校验保留 | 统一补丁放行 `0.0.0.0` |
-| Settings host mode | `SettingsDescribeMirror` 保留，旧 loopback 三元不存在 | `patch_settings_memory.py` 写 native 标记 |
-| `--trusted-host` | `<authority...>` variadic 参数保留 | `cmd/main` 单 flag 拼所有值 |
-| CUA 默认启用 | `cua.patch.yml` 在非 darwin/win32 上禁用 CUA UI 与原生 provider | Linux 不加载 macOS / Windows 实现；`dsh-cua-mcp` 保留 |
-
-本机 smoke：Node.js 26.15.0 + 临时 `DSH_HOME`，应用补丁后 `dsh web` 根页面无 Cookie 返回 200，可信 Host/Origin 的探测 API 返回 404 而非 401。
-
-## 0.3.0-rc.2 同步预检结果（2026-12-14）
-
-> 对 npm `@deepseek-ai/dsh@0.3.0-rc.2` 及其 host 子包逐项 grep，确认本地补丁锚点：
-
-| 检查项 | rc.2 结果 | 处理 |
-|---|---|---|
-| Authentication Provider | `ctx.connection.authentication.register({ authenticate(request) {` 保留 | `cmd/patch_runtime_compat.js` 命中 |
-| 附件持久化 | `ensureDurableDirectory(home, parse(home).root)` 保留 | 统一补丁限制到 `home` 边界 |
-| webserver wildcard | `isWildcardAddress(parsed)` 校验保留 | 统一补丁放行 `0.0.0.0` |
-| Settings host mode | `SettingsDescribeMirror` 保留，旧 `isLoopback ? "host" : "memory"` 不存在 | `patch_settings_memory.py` 写 native 标记 |
-| `--trusted-host` | `<authority...>` variadic 参数保留 | `cmd/main` 单 flag 拼所有值 |
-| CUA 依赖 | `dsh-cua-bundle` 移除，新增 `dsh-cua-mcp` | 避免旧 macOS/Windows bundle 进入 fnOS 插件图 |
-
-完整构建与装机结果见 [`test log.md`](../test%20log.md)。
-
-## 0.3.0-rc.1 同步验证结果（2026-12-12）
-
-| 检查项 | 结果 | 处理 |
-|---|---|---|
-| Node.js 引擎 | `^24.22.3 \|\| >=26.13.1`，fnOS `nodejs_v24` 为 24.15.0 | fpk 内置官方 Node.js 26.15.0 |
-| Authentication Provider | 旧 `isAuthenticated` 锚点消失，新 Provider 位于 `dsh-host-authentication-token` | `cmd/patch_runtime_compat.js` 注入 owner Peer 放行 |
-| 附件持久化 | `ensureDurableDirectory(home, parse(home).root)` 仍存在 | 统一补丁改为 `home` 边界 |
-| webserver wildcard | `isWildcardAddress(parsed)` 校验仍存在 | 统一补丁放行 `0.0.0.0` |
-| Settings host mode | `SettingsDescribeMirror` 仍在 | Python 补丁写 native 标记 |
-| `--trusted-host` | 仍是 variadic CLI 参数 | `cmd/main` 单 flag 拼所有值 |
-| 默认工作区 registry | 0.3 要求 `global.defaultWorkspaceId` | `cmd/patch_workspace_default.js` 幂等补齐 |
-
-本机 smoke：Node.js 26.15 加载 0.3.0-rc.1 包，应用补丁后根页面无 Cookie 返回 200，可信 Host/Origin 的探测 API 返回 404 而非 401。
-
-## 0.1.2-rc.1 同步验证结果（2026-09-06）
-
-> 对 `@deepseek-ai/dsh@0.1.2-rc.1`（npm `latest`）逐个核对了本地补丁，结论如下：
-
-| # | 补丁 | 0.1.2-rc.1 状态 | 处理 |
-|---|------|----------------|------|
-| 1 | crypto.randomUUID polyfill（index.html） | **不再需要**：前端 `dsh-web-frontend/dist`、所有 `client-ui-*` 的 client.js 均零引用 `randomUUID`（只剩 server 端 `dsh-client-connection` 使用） | 保留注入（无害幂等），文档标注过时 |
-| 2 | 特权 API fence 放宽（client-connection） | **上游已原生修复**：`requestRejection()` 统一走 `isTrustedApiRequest(request, this.trustedHosts)`，`[]` 钉扎已移除；`--trusted-host` 原生生效 | 运行时 patch 无命中自动跳过（日志提示 native） |
-| 3 | settings memory→host | **仍必需，模式已变**：三元表达式接收者 `connection.` → `ctx.remote.$host.`；`dsh-client-ui-settings-models` 不再含此模式 | `patch_settings_memory.py` 已改为正则匹配（兼容新旧两版），settings 主包未命中即 exit 1 |
-| 4 | `--trusted-host` CLI | 仍在 `dsh-web-app`（`--trusted-host <authority...>` variadic 不变） | 无需改动 |
-| 5 | cordis.patch.yml 绑 0.0.0.0 | CLI 仍拒绝 `--host 0.0.0.0`（intentional for safety）；patch 机制仍在；**新增**：绑 0.0.0.0 时上游原生派生 LAN IP 信任（`resolveLanTrust`） | 机制仍必要且有效 |
-| 6 | 浏览器鉴权放行（client-connection `isAuthenticated` 早返回） | **本地补丁覆盖（不抬 fpk 版本号）**：上游 0.1.2 加浏览器 token 鉴权（launch token → 30 天 authority 绑定 cookie），静态桌面入口裸 `/` 会 401 | cmd/main 运行时 patch 幂等注入；信任面 = Host/Origin 围栏 + `--trusted-host`；另落盘 `dsh-web-url.txt` 备用 |
-
-### 0.1.2+ 的构建后校验命令
-
-```bash
-# [3] settings host-mode 补丁 (新版唯一仍需的构建期补丁)
-grep -c 'dsh-fnos: settings host-mode patch' \
-  app/server/node_modules/@deepseek-ai/dsh-client-ui-settings/lib/client.js   # 期望 ≥1
-# 旧三元表达式应清零
-grep -c 'isLoopback ? "host" : "memory"' \
-  app/server/node_modules/@deepseek-ai/dsh-client-ui-settings/lib/client.js   # 期望 0
-
-# [2] fence 已原生 (informational, 0.1.2+ 期望命中)
-grep -c 'isTrustedApiRequest(request, this.trustedHosts)' \
-  app/server/node_modules/@deepseek-ai/dsh-client-connection/lib/index.js     # 期望 ≥1
-
-# [1] polyfill (0.1.2+ 不再需要, 可选)
-grep -c 'randomUUID' app/server/node_modules/@deepseek-ai/dsh-web-frontend/dist/index.html
-```
-
-## FN Connect ID 信任域（设置页）
-
-设置页只填 **FN ID**（如 `techysy`），回调自动拼成两个信任域写入 `trusted_hosts.conf`：
-- `https://<id>.fnos.net/` → `<id>.fnos.net`
-- `https://fnos.net/<id>` → `fnos.net`
-- `https://dsh.<id>.fnos.net/` → `dsh.<id>.fnos.net`（FN Connect 应用子域，实际访问入口）
-
-验证：
-```bash
-cat ${DSH_HOME}/trusted_hosts.conf   # 期望三行: <id>.fnos.net + dsh.<id>.fnos.net + fnos.net
-ps aux | grep 'dsh.*web' | grep -v grep | grep -o 'trusted-host fnos.net'  # 默认已加
-```
-
-同步上游后检查：`grep -c 'fnos_id' cmd/config_callback` 应 ≥1（FN ID 机制仍在）。
-
-> 注意：`fnos.net` 是精确 hostname 匹配，**匹配不了子域**（`dsh.<id>.fnos.net` 需显式加入）。
-> FN Connect 应用子域 `dsh.<id>.fnos.net` 若外部访问 403，先确认 FN Connect 后台已发布该应用，
-> 而非 dsh 问题（nginx 网关 403 ≠ dsh fence 403）。
-
-## 现场排障：桌面打开 401（"dsh web authentication required; reopen the URL printed by dsh web"）
-
-上游 0.1.2+ 的浏览器 token 鉴权 + 静态桌面入口冲突（详见 CHANGELOG 0.1.2-rc.1 条目）。fpk 靠 `cmd/main` 启动时运行时补丁放行；**同版本包有人复现 401 = 他机器上补丁没打上**，按序排查：
-
-```bash
-# 1. 版本应 >= 0.1.2-rc.1 (0.1.0/0.1.1 上游无此鉴权, 不会报这个错)
-grep '^version' /var/apps/dsh/manifest
-
-# 2. 补丁标记 (1=在; 0=没打上 → 看第 3 步)
-grep -c 'fnos-fpk: browser token auth off'   /vol*/@appcenter/dsh/server/node_modules/@deepseek-ai/dsh-client-connection/lib/index.js
-
-# 3. 没打上的常见根因: /usr/bin/python3 缺失 (cmd/main 补丁脚本依赖, 部分 fnOS 无)
-ls /usr/bin/python3 || echo "python3 缺失 → 根因确认"
-
-# 4. 立即热修 (不依赖 python3, 用 node):
-curl -sL https://raw.githubusercontent.com/FateLightX/deepseek-harness-fnos/main/scripts/fix-browser-auth-401.sh | sudo bash
-
-# 5. 打完必须 应用中心 → dsh → 重启 (运行中进程仍带旧代码)
-```
-
-> cmd/main 已加双重防御（commit 835d3fe：python3 失败自动 node 兜底；ecb5e60：补丁结果落 app.log `privileged-fence patch:` 行）——两者随下一个上游版本的 fpk 生效，老 fpk 用户用上面第 4 步热修。
-
-## 现场排障：升级后 webui 崩溃循环（第三方插件不兼容）
-
-**症状**：升级 fpk 后 dsh web 反复崩溃重启（守护脚本/cron 每 60s 拉起），端口 28000 起后又消失；页面无法访问。日志可见插件树加载失败 → 进程退出。
-
-**根因**：跨大版本升级（如 0.1.2→0.1.5）插件 API 有破坏性变更（SessionHandle / session V3 / 默认工具调整），用户装过的第三方插件加载即崩。**fpk 本身无问题**——纯净安装不受影响，装了插件才会踩。
-
-**现场案例**：2026-09-12 朋友 NAS（FN ID howeverme，0.1.2→0.1.5），4 个不兼容插件崩溃循环，其 dsh agent 自诊断锁定插件名单。
-
-**处理流程**：
-
-```bash
-# 1. 停掉守护 cron (它每分钟拉起注定崩溃的进程, 干扰排查)
-crontab -l | grep -i dsh   # 找到后注释掉
-
-# 2. 从启动日志锁定加载失败的插件 (dsh 日志/插件目录按实际布局)
-#    (dsh 自身 agent 也能自诊断: 问它"为什么 webui 起不来"即可锁定名单)
-
-# 3. 把不兼容插件移出插件目录 → 启动 dsh web 验证恢复
-
-# 4. 逐个恢复插件:
-#    - 有兼容新版本 → 升级插件
-#    - 没有 → 用 oh-my-dsh 迁移 skill 适配:
-#      https://github.com/oh-my-dsh/dsh-plugin-upgrade-skill
-#      (上游官方 notes 推荐, 帮插件作者适配 DSH 版本升级)
-```
-
-> 发布侧已配套：GitHub/Gitee Release notes「升级注意」明确警告第三方插件用户。
-> 相关：升级前先记录已装插件名单，升级后崩溃时可快速比对。
+- 控制台打不开时查看 `app.log`、`proxy.log`、`dashboard.log` 和 `console.sock`。
+- dsh 网页未就绪时查看 `dsh.log`、`workspace.active` 和当前工作区的 `profiles/web/cordis.patch.yml`。
+- 网关页面出现旧内容时刷新 fnOS 桌面并清除该路径的缓存。首页响应应带 `Cache-Control: no-store`。
+- GitHub 返回 403 或 429 时，检查令牌权限和应用代理设置，再从控制台重试。

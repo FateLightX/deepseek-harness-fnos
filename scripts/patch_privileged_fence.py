@@ -1,12 +1,9 @@
 #!/usr/bin/env python3
 """patch_privileged_fence.py — 放宽 dsh 特权 API (/api/settings.* 等) 的回环钉扎
 
-根因: dsh-client-connection 对 PRIVILEGED_METHODS 硬编码 isTrustedApiRequest(request, []),
-只信任回环 Host。局域网直接访问 NAS_IP:28000 时 API 全 403
-("transport failure for /api/settings.describe: HTTP 403")。
-
-修复: 让特权 API 的 fence 使用部署的 trustedHosts 列表 (CLI --trusted-host 传入的
-LAN IP / FN Connect 域名), 而非空列表。幂等, 可重复执行。
+历史兼容：旧版 dsh-client-connection 对 PRIVILEGED_METHODS 硬编码空 trustedHosts。
+当前版本通过 fnOS 统一网关代理到回环地址，网页服务不直接暴露到局域网。
+本脚本仅供旧运行包排查，幂等，可重复执行。
 
 用法: python3 patch_privileged_fence.py <node_modules>/@deepseek-ai/dsh-client-connection/lib/index.js
 """

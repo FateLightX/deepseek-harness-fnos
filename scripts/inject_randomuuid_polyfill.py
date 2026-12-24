@@ -5,7 +5,7 @@ dsh client.js file under app/server/node_modules/@deepseek-ai/*/lib/client.js.
 
 Why:
   crypto.randomUUID() is only available in secure contexts. When dsh is accessed
-  over a LAN IP (non-secure context, e.g. http://192.168.x.x:28000), the browser
+  over a LAN IP (non-secure context, e.g. http://192.168.x.x:5666/app/dsh), the browser
   throws "crypto.randomUUID is not a function". We prepend a global polyfill so it
   is defined before any bundle code runs. The polyfill is idempotent (it only
   defines randomUUID when missing) and uses crypto.getRandomValues (available in

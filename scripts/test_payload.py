@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""在临时目录内验证升级、独立安装、失败恢复和版本选择。"""
+"""在临时目录内验证在线安装、失败恢复和版本选择。"""
 import hashlib
 import io
 import json
@@ -10,6 +10,9 @@ import sys
 import tarfile
 import tempfile
 import unittest
+import urllib.error
+import urllib.request
+import secrets
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'cmd'))
@@ -35,13 +38,63 @@ def fixture(server, version):
         file.write_text('void 0;')
 
 
+class UpdateToken(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.data = Path(temp.name)
+        self.token = secrets.token_hex(24)
+        env = patch.dict(os.environ, TRIM_PKGVAR=temp.name)
+        env.start()
+        self.addCleanup(env.stop)
+
+    def test_configuration(self):
+        self.assertIsNone(payload.update_token())
+        with patch.object(payload.os, 'geteuid', return_value=1000):
+            payload.configure_token(self.data, self.token)
+            payload.configure_token(self.data, '')
+            self.assertEqual(payload.update_token(), self.token)
+            self.assertEqual((self.data / payload.TOKEN_FILE).stat().st_mode & 0o777, 0o600)
+            with self.assertRaises(ValueError):
+                payload.configure_token(self.data, 'bad\nheader')
+            self.assertEqual(payload.update_token(), self.token)
+            payload.configure_token(self.data, 'replacement')
+            self.assertEqual(payload.update_token(), 'replacement')
+            payload.configure_token(self.data, '-')
+            self.assertIsNone(payload.update_token())
+
+    def test_release_header_only(self):
+        with patch.object(payload.urllib.request.OpenerDirector, 'open') as send:
+            payload.github(payload.RELEASES_API)
+            self.assertFalse(send.call_args.args[0].has_header('Authorization'))
+            with patch.object(payload, 'update_token', return_value=self.token):
+                payload.github(payload.RELEASES_API)
+                request = send.call_args.args[0]
+                self.assertTrue(request.get_header('Authorization') == 'Bearer ' + self.token)
+                redirected = payload.GithubRedirect().redirect_request(
+                    request, None, 302, 'Found', {}, 'https://github.com/' + payload.REPO)
+                self.assertFalse(redirected.has_header('Authorization'))
+                for suffix in ['package.tar.gz', 'package.tar.gz.sha256']:
+                    payload.github('https://github.com/' + payload.REPO + '/releases/download/' + suffix)
+                    self.assertFalse(send.call_args.args[0].has_header('Authorization'))
+
+    def test_api_limits(self):
+        for code, token, hint in [(401, self.token, '已过期'), (403, None, '运行设置'), (429, self.token, '稍后重试')]:
+            response = urllib.error.HTTPError(payload.RELEASES_API, code, 'rate limit exceeded',
+                                              {'X-RateLimit-Remaining': '0'}, io.BytesIO())
+            with patch.object(payload, 'update_token', return_value=token), \
+                 patch.object(urllib.request.OpenerDirector, 'open', side_effect=response):
+                with self.assertRaisesRegex(RuntimeError, hint) as caught:
+                    payload.latest_release()
+                self.assertNotIn(self.token, str(caught.exception))
+
+
 class Install(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.base = Path(temp.name)
         self.releases = payload.Releases(self.base)
-        self.app = self.base / 'app'
         self.home = self.base / 'dsh_home'
         self.home.mkdir()
         (self.home / 'sentinel').write_text('preserve')
@@ -74,20 +127,16 @@ class Install(unittest.TestCase):
             return io.BytesIO(json.dumps(releases).encode())
         return io.BytesIO(self.checksum if url.endswith('.sha256') else self.body)
 
-    def migrate(self):
-        server = self.app / 'target/server'
-        fixture(server, self.old)
-        (server / 'runtime').mkdir()
-        self.releases.migrate(self.app)
-        self.assertTrue((server / 'runtime').is_dir())
-        self.assertFalse((self.releases.root / 'current/server/runtime').exists())
-        self.assertEqual(self.releases.target('current'), self.old)
-        shutil.rmtree(self.app)
-        self.releases.migrate(self.app)
-        self.assertTrue((self.releases.root / 'current/server' / payload.ENTRY).is_file())
+    def prepare_current(self):
+        directory = self.releases.root / self.old
+        fixture(directory / 'server', self.old)
+        (directory / 'payload.json').write_text(
+            json.dumps(payload.metadata(directory / 'server', 0))
+        )
+        self.releases.point('current', self.old)
 
-    def test_migration_and_update(self):
-        self.migrate()
+    def test_update_and_rollback(self):
+        self.prepare_current()
         with patch.object(self.releases, 'service'):
             self.assertTrue(self.releases.check()['available'])
             self.releases.install(payload.latest_release())
@@ -99,7 +148,7 @@ class Install(unittest.TestCase):
         self.assertEqual((self.home / 'sentinel').read_text(), 'preserve')
 
     def test_health_failure(self):
-        self.migrate()
+        self.prepare_current()
         with patch.object(self.releases, 'service', side_effect=[None, RuntimeError('health'), None, None]) as service:
             with self.assertRaisesRegex(RuntimeError, '已恢复'):
                 self.releases.install(self.asset)
@@ -108,7 +157,6 @@ class Install(unittest.TestCase):
         self.assertFalse(self.releases.pending.exists())
 
     def test_first_install_and_retry(self):
-        self.releases.migrate(self.app)
         with patch.object(self.releases, 'service', side_effect=[None, RuntimeError('health'), None]):
             with self.assertRaisesRegex(RuntimeError, '首次启动失败'):
                 self.releases.install(self.asset)
@@ -120,7 +168,7 @@ class Install(unittest.TestCase):
                 self.releases.install(self.asset)
 
     def test_invalid_checksum_and_lock(self):
-        self.migrate()
+        self.prepare_current()
         self.body = b'x' * len(self.body)
         with self.assertRaisesRegex(ValueError, 'SHA-256'):
             self.releases.install(self.asset)
@@ -131,7 +179,7 @@ class Install(unittest.TestCase):
                     self.fail('duplicate lock')
 
     def test_interruption(self):
-        self.migrate()
+        self.prepare_current()
         self.releases.pending.write_text(json.dumps(dict(current=self.old, previous=None)))
         self.releases.point('current', None)
         self.releases.recover()

@@ -6,6 +6,7 @@ import fcntl
 import hashlib
 import json
 import os
+import pwd
 from pathlib import Path
 import re
 import shutil
@@ -15,10 +16,14 @@ import sys
 import tarfile
 import tempfile
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
 REPO = 'FateLightX/deepseek-harness-fnos'
+RELEASES_API = 'https://api.github.com/repos/' + REPO + '/releases?per_page=100'
+TOKEN_FILE = 'github.token'
+TOKEN_PATTERN = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_.-]{0,511}')
 VERSION = re.compile(r'(\d+)\.(\d+)\.(\d+)(?:-rc\.(\d+))?')
 TAG = re.compile(r'runtime-v(?P<version>' + VERSION.pattern + r')-r(?P<revision>[1-9]\d*)')
 ENTRY = Path('node_modules/@deepseek-ai/dsh/lib/bin.js')
@@ -116,14 +121,75 @@ class GithubRedirect(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
+def configure_token(data, value):
+    value = value.strip(' \t')
+    if not value:
+        return
+    dest = data / TOKEN_FILE
+    if value == '-':
+        dest.unlink(missing_ok=True)
+        return
+    if not TOKEN_PATTERN.fullmatch(value):
+        raise ValueError('GitHub 令牌格式无效，请只填写令牌本身')
+    # 使用同目录临时文件，写入失败时原配置仍可用。
+    with tempfile.NamedTemporaryFile(dir=data, prefix='.github-token-', delete=False) as tmp:
+        try:
+            os.fchmod(tmp.fileno(), 0o600)
+            tmp.write(value.encode('ascii'))
+            tmp.flush()
+            if os.geteuid() == 0:
+                account = pwd.getpwnam('dsh')
+                os.fchown(tmp.fileno(), account.pw_uid, account.pw_gid)
+            os.fsync(tmp.fileno())
+            os.replace(tmp.name, dest)
+        finally:
+            Path(tmp.name).unlink(missing_ok=True)
+
+
+def update_token():
+    data = os.environ.get('TRIM_PKGVAR')
+    if not data:
+        return None
+    try:
+        fd = os.open(Path(data) / TOKEN_FILE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    with os.fdopen(fd, 'rb') as stream:
+        raw = stream.read(513)
+    if not raw.isascii() or not TOKEN_PATTERN.fullmatch(raw.decode('ascii')):
+        raise ValueError('已保存的 GitHub 令牌格式无效，请在运行设置中重新填写')
+    return raw.decode('ascii')
+
+
 def github(url, timeout=15):
     opener = urllib.request.build_opener(GithubRedirect())
     request = urllib.request.Request(url, headers={'User-Agent': 'dsh-fnos'})
-    return opener.open(request, timeout=timeout)
+    if url == RELEASES_API:
+        token = update_token()
+        if token:
+            # urllib 跟随重定向时不会复制此请求头。附件始终使用公开下载地址。
+            request.add_unredirected_header('Authorization', 'Bearer ' + token)
+    try:
+        return opener.open(request, timeout=timeout)
+    except urllib.error.HTTPError as error:
+        if url != RELEASES_API:
+            raise
+        with error:
+            if error.code == 401:
+                raise RuntimeError('GitHub 令牌无效或已过期，请在运行设置中更新或清除') from None
+            if error.code in (403, 429):
+                limited = (error.code == 429 or error.headers.get('X-RateLimit-Remaining') == '0'
+                           or error.headers.get('Retry-After') or 'rate limit' in str(error.reason).lower()
+                           or b'rate limit' in error.read(4096).lower())
+                if limited:
+                    hint = '请稍后重试' if token else '请在运行设置中填写 GitHub 令牌，或稍后重试'
+                    raise RuntimeError('GitHub API 已限流，' + hint) from None
+                raise RuntimeError('GitHub 拒绝读取发布信息，请检查令牌的公开仓库读取权限') from None
+        raise
 
 
 def latest_release():
-    with github('https://api.github.com/repos/' + REPO + '/releases?per_page=100') as response:
+    with github(RELEASES_API) as response:
         releases = json.loads(response.read(8 * 1024**2))
     candidates = []
     for release in releases:
@@ -190,7 +256,7 @@ class Releases:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
-                raise RuntimeError('已有更新或迁移任务正在执行') from None
+                raise RuntimeError('已有更新任务正在执行') from None
             yield
 
     def target(self, link):
@@ -218,43 +284,6 @@ class Releases:
             dest = Path(tmp) / 'next'
             dest.symlink_to(name)
             os.replace(dest, path)
-
-    def migrate(self, app):
-        current = self.target('current')
-        if current:
-            existing = read_json(self.root / current / 'payload.json')
-            verify(self.root / current, existing['dsh_version'], existing['revision'])
-            return
-        legacy = next((p for p in [app / 'target/server', app / 'server'] if (p / 'node_modules').is_dir()), None)
-        if legacy is None:
-            if any((p / 'runtime/bin/node').exists() for p in (app / 'target/server', app / 'server')):
-                raise ValueError('旧 FPK 缺少 dsh 依赖，请检查后重试')
-            return  # 全新安装或尚未安装 dsh 的引导包升级
-        version = read_json(legacy / ENTRY.parent.parent / 'package.json')['version']
-        version_key(version, 0)
-        dest = self.root / version
-        if dest.is_symlink():
-            raise ValueError('迁移目标不能是符号链接')
-        if not dest.exists():
-            with tempfile.TemporaryDirectory(dir=self.root, prefix='.migration-') as tmp:
-                stage = Path(tmp) / 'payload'
-                server = stage / 'server'
-                server.mkdir(parents=True)
-                for name in ['package.json', 'package-lock.json']:
-                    shutil.copyfile(legacy / name, server / name)
-                shutil.copytree(legacy / 'node_modules', server / 'node_modules', symlinks=True)
-                shim = server / COREPACK / 'shims/corepack'
-                if shim.is_symlink() or not shim.resolve().is_relative_to(server.resolve()):
-                    raise ValueError('旧版 Corepack 路径无效')
-                shim.chmod(0o755)
-                info = metadata(server, 0)
-                info['source'] = 'installed-fpk'
-                (stage / 'payload.json').write_text(json.dumps(info))
-                verify(stage, version, 0)
-                stage.rename(dest)
-        verify(dest, version, 0)
-        self.point('current', version)
-        emit('migrated', version=version)
 
     def check(self):
         asset = latest_release()
@@ -364,9 +393,12 @@ class Releases:
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('action', choices=['migrate', 'check', 'install', 'rollback', 'restart', 'recover', 'pack', 'verify'])
+    parser.add_argument('action', choices=['configure-token', 'check', 'install', 'rollback', 'restart', 'recover', 'pack', 'verify'])
     parser.add_argument('arg', nargs='?')
     args = parser.parse_args()
+    if args.action == 'configure-token':
+        configure_token(Path(args.arg), sys.stdin.read(513))
+        return
     if args.action in ('pack', 'verify'):
         root = Path(args.arg)
         if args.action == 'pack':
@@ -383,9 +415,7 @@ def main():
         print(json.dumps(releases.check()))
         return
     with releases.locked():
-        if args.action == 'migrate':
-            releases.migrate(Path(os.environ['TRIM_APPDEST']))
-        elif args.action == 'recover':
+        if args.action == 'recover':
             if releases.pending.exists():
                 releases.service('stop-dsh')
                 releases.recover()

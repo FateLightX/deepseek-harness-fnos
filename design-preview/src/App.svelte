@@ -35,7 +35,7 @@
   }
 
   async function api(route, body) {
-    const response = await fetch(new URL('api/' + route, document.baseURI), {
+    const response = await fetch(import.meta.env.BASE_URL + 'api/' + route, {
       method: body ? 'POST' : 'GET', cache: 'no-store',
       headers: { 'X-DSH-Console': '1', 'Content-Type': 'application/json' },
       body: body ? JSON.stringify(body) : undefined,
@@ -122,7 +122,7 @@
 </script>
 
 <main class="mx-auto max-w-[1080px] px-4 pb-8 sm:px-7">
-  <header class="flex flex-wrap items-center justify-between gap-4 border-b border-white/10 py-5">
+  <header class="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 py-5">
     <div class="flex items-center gap-3">
       <img src={logo} width="40" height="40" alt="" />
       <div>
@@ -130,7 +130,11 @@
         <p class="muted">fnOS 控制台 {status?.fpkVersion ? '· v' + status.fpkVersion : ''}</p>
       </div>
     </div>
-    <a class="primary" href="/app/dsh/" target="_blank" rel="noopener">打开 DeepSeek Harness ↗</a>
+    {#if healthy}
+      <a class="primary" href="/app/dsh" target="_blank" rel="noopener">打开 DeepSeek Harness ↗</a>
+    {:else}
+      <button class="primary" disabled>打开 DeepSeek Harness ↗</button>
+    {/if}
   </header>
   {#if disconnected}<p class="warn mt-4" role="alert">控制台连接中断，正在重试</p>{/if}
   <div class="mt-5 grid gap-4 md:grid-cols-[1.2fr_1fr]">
@@ -150,8 +154,7 @@
           <button disabled={busy} onclick={() => perform('restart')}>{dsh.running ? '重启 dsh' : '启动 dsh'}</button>
         {/if}
       </div>
-      <dl class="mt-4 grid grid-cols-3 gap-2 border-y border-white/10 py-4">
-        <div><dt>服务端口</dt><dd>{dsh?.port || '—'}</dd></div>
+      <dl class="mt-4 grid grid-cols-2 gap-6 border-y border-slate-200 py-4">
         <div><dt>架构</dt><dd>{system?.arch || '—'}</dd></div>
         <div><dt>运行时间</dt><dd>{dsh?.uptime || '—'}</dd></div>
       </dl>
@@ -202,7 +205,7 @@
       </div>
       <div class="mt-4 grid gap-3 sm:grid-cols-3">
         {#each dependencies as [name, source, version]}
-          <div class="row rounded-lg bg-white/5 p-3">
+          <div class="row rounded-lg bg-slate-50 p-3">
             <div><strong>{name}</strong><p class="muted">{source}</p></div>
             <span class={version ? 'good' : 'warn'}>{version ? 'v' + version : system ? '不可用' : '—'}</span>
           </div>
