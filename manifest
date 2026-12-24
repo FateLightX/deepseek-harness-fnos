@@ -1,8 +1,8 @@
 appname               = dsh
-version               = 0.3.0-rc.4.1
+version               = 1.0.0
 display_name          = DeepSeek Harness
-desc                  = DeepSeek Harness 自托管版 — 基于 @deepseek-ai/dsh v0.3.0-rc.4，内置 Node.js 26.15.0，局域网直连 NAS_IP:28000，管理面板 :28001
-changelog             = v0.3.0-rc.4.1: 本地修复重发布 — 网关 /app/dsh 固定 <base> 与 API 前缀，修复白屏；移除 ARM 打包仅保留 x86；改进长连接代理、配置与日志缓存、磁盘占用异步统计
+desc                  = DeepSeek Harness 自托管版 — 使用 fnOS nodejs_v26，CI 预构建 dsh payload，局域网直连 NAS_IP:28000，管理面板 :28001
+changelog             = v1.0.0: 稳定 FPK 改用 fnOS Node.js 26；CI 生成可校验 dsh payload；迁移当前版本至数据区；在线更新具备校验和回滚
 platform              = x86
 source                = thirdparty
 maintainer            = deepseek-ai
@@ -14,4 +14,4 @@ desktop_applaunchname = dsh.Application
 ctl_stop              = true
 checkport             = false
 micro_app             = true
-install_dep_apps      = bunjs
+install_dep_apps      = nodejs_v26:bunjs

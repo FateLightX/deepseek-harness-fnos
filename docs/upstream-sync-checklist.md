@@ -36,21 +36,13 @@ grep -c 'dsh-fnos: do not sync ancestor outside dsh home' \
 grep -c 'dsh-fnos: allow 0.0.0.0 bind' \
   @deepseek-ai/dsh-host-webserver/lib/index.js                                    # 期望 1
 
-# [2c] Node 26 共享库
-test -f runtime/lib/libatomic.so.1                                                # 期望存在
+# [2c] Corepack 随运行包交付
+ test -s corepack/dist/corepack.js
 ```
 
-### 2. 重建（幂等补丁自动应用）
+### 2. 重建
 
-`cmd/main` 的 `start_dsh()` 已在启动前**幂等**应用补丁。构建 fpk 前再显式跑一次：
-
-```bash
-cd '/vol1/1000/fnOS App/build/dsh-fnos/'
-node cmd/patch_runtime_compat.js app/server
-bash cmd/sync_corepack_runtime.sh app/server
-python3 scripts/inject_crypto_polyfill.py \
-  app/server/node_modules/@deepseek-ai/dsh-web-frontend/dist/index.html
-```
+在 Linux x86_64 上运行 `bash scripts/build-payload.sh`，或运行 `build-payload.yml`，按 [打包指南](packaging-fpk.md) 验证运行包。
 
 ### 3. 端到端验证（安装后）
 
@@ -85,37 +77,7 @@ curl -s -o /dev/null -w '%{http_code}\n' -m 5 \
 
 ### 4. 版本号对齐
 
-```bash
-grep '^version' manifest                    # fpk 版本
-grep '"version"' app/server/node_modules/@deepseek-ai/dsh/package.json   # 上游 dsh 版本
-# 二者应一致 (如 0.3.0-rc.4.1)
-```
-
-## 常见坑
-
-- **npm install 会覆盖 node_modules**：升级 dsh 后必须重跑 `cmd/patch_runtime_compat.js` 与构建期补丁
-- **fpk 重装会重写前端产物**：补丁必须内嵌进 fpk（patch 脚本随包携带），不能只改运行实例
-- **trusted_hosts.conf 里写了 `http://域名/`**：必须去掉 scheme 和尾斜杠，否则整个信任列表加载失败（404 秒杀现象 = 全 API 403）
-- **先看运行实例还是构建目录**：改完要分别确认 `/vol4/@appcenter/<app>/server/node_modules/`（运行）与构建目录 `app/server/node_modules/`（打包源）两处
-
-## pnpm 集成（Agent 环境）
-
-fpk 内置 Node.js 26.15.0；Node 26 官方包不带 corepack，因此 `app/server/package.json` 单独固定 `corepack@0.36.0`，启动前由 `cmd/sync_corepack_runtime.sh` 同步到 runtime。dsh 的 agent 环境应能用 `pnpm`/`yarn`/`bun`。
-
-依赖声明：`manifest` 的 `install_dep_apps = bunjs`；Node.js 26 完整内置，不再安装 fnOS `nodejs_v24`。
-
-验证（安装后）：
-```bash
-# 在 dsh agent 的 bash 里
-node -v && npm -v && pnpm --version && yarn --version && bun --version
-```
-
-同步上游后检查：
-```bash
-grep -c 'corepack' cmd/main        # 期望 ≥1 (pnpm/yarn shims)
-grep -c 'bunjs' cmd/main           # 期望 ≥1 (bun PATH)
-grep 'install_dep_apps' manifest   # 期望 bunjs
-```
+检查 `VERSION` 与 `manifest` 的 FPK 版本相同。运行包单独核对 `payload.json`、`server/package-lock.json` 及 dsh 安装版本。系统提供 `nodejs_v26:bunjs`，运行包提供 Corepack。以下为历次上游同步记录。
 
 ## 0.3.0-rc.4 同步预检结果（2026-12-18）
 

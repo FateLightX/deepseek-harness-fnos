@@ -24,6 +24,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 DSH_PORT = int(os.environ.get("DSH_PORT", "28000"))
 SOCK_PATH = os.environ.get("SOCK_PATH", "/tmp/dsh_app.sock")
 BACKEND = ("127.0.0.1", DSH_PORT)
+DASHBOARD = ("127.0.0.1", int(os.environ.get("DASH_PORT", "28001")))
 # 后端 HTTP 超时 (覆盖长耗时工具调用 / 插件安装 / SSE 首字节)
 BACKEND_TIMEOUT = int(os.environ.get("PROXY_TIMEOUT", "300"))
 # 非 HTML 静态资源后缀: 允许透传客户端 Accept-Encoding 压缩流, 降低公网 FN Connect 传输体积
@@ -288,6 +289,29 @@ class Handler(BaseHTTPRequestHandler):
         reusable = False
         try:
             path = _strip_gateway_prefix(self.path, GATEWAY_PREFIX)
+            route = path.partition('?')[0]
+            if route == '/console':
+                self.send_response(308)
+                self.send_header('Location', GATEWAY_PREFIX + '/console/')
+                self.send_header('Content-Length', '0')
+                self.end_headers()
+                return
+            console = route.startswith('/console/')
+            backend = DASHBOARD if console else BACKEND
+            if console:
+                path = path[len('/console'):]
+                local_path = path.partition('?')[0]
+                reads = {'/', '/api/status', '/api/dsh/update/check', '/api/dsh/update/state'}
+                writes = {'/api/dsh/update', '/api/dsh/rollback', '/api/dsh/update/stop', '/api/dsh/restart'}
+                if self.command in ('GET', 'HEAD'):
+                    if local_path not in reads and not re.fullmatch(r'/assets/[a-zA-Z0-9_.-]+', local_path):
+                        return self.send_error(404)
+                elif self.command != 'POST' or local_path not in writes:
+                    return self.send_error(405)
+                elif self.headers.get('Sec-Fetch-Site', 'same-origin') != 'same-origin' or self.headers.get('X-DSH-Console') != '1':
+                    return self.send_error(403)
+                if self.headers.get('Upgrade'):
+                    return self.send_error(400)
             # WebSocket 升级请求走原始 socket 直通: http.client 对 101 的处理
             # 不可靠, 且必须保留 Connection: Upgrade / Upgrade 头才能让 Node 后端
             # 进入升级分支 (此前 Connection 被剥掉 → dsh 当普通 GET 回 404)
@@ -312,10 +336,14 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     stream_from_client = True
 
-            loopback = f"http://127.0.0.1:{DSH_PORT}"
-            fwd_headers = [("Host", f"127.0.0.1:{DSH_PORT}"), ("Connection", "keep-alive")]
+            loopback = f"http://127.0.0.1:{backend[1]}"
+            fwd_headers = [("Host", f"127.0.0.1:{backend[1]}"), ("Connection", "keep-alive")]
+            if console:
+                fwd_headers.append(('X-DSH-Console', '1'))
             for k, v in self.headers.items():
                 lk = k.lower()
+                if console and lk in ('x-dsh-console', 'cookie', 'authorization'):
+                    continue
                 if lk in ("host", "connection", "transfer-encoding", "content-length"):
                     continue
                 if lk == "accept-encoding" and not passthrough_encoding:
@@ -325,20 +353,20 @@ class Handler(BaseHTTPRequestHandler):
                 fwd_headers.append((k, v))
 
             if stream_from_client:
-                conn = http.client.HTTPConnection(*BACKEND, timeout=BACKEND_TIMEOUT)
+                conn = http.client.HTTPConnection(*backend, timeout=BACKEND_TIMEOUT)
                 resp = self._send_backend_request(conn, path, fwd_headers, None, content_length, True)
             else:
-                conn, from_pool = _POOL.acquire(BACKEND[0], BACKEND[1], BACKEND_TIMEOUT)
+                conn, from_pool = _POOL.acquire(backend[0], backend[1], BACKEND_TIMEOUT)
                 try:
                     resp = self._send_backend_request(conn, path, fwd_headers, body, None, False)
                 except (http.client.RemoteDisconnected, BrokenPipeError, ConnectionResetError, http.client.BadStatusLine):
-                    if not from_pool:
+                    if not from_pool or (console and self.command not in ('GET', 'HEAD')):
                         raise
                     try:
                         conn.close()
                     except Exception:
                         pass
-                    conn = http.client.HTTPConnection(*BACKEND, timeout=BACKEND_TIMEOUT)
+                    conn = http.client.HTTPConnection(*backend, timeout=BACKEND_TIMEOUT)
                     resp = self._send_backend_request(conn, path, fwd_headers, body, None, False)
 
             ctype = resp.getheader("Content-Type", "").lower()
@@ -371,7 +399,7 @@ class Handler(BaseHTTPRequestHandler):
                         raw_html = gzip.decompress(raw_html)
                     except Exception:
                         pass
-                data = _rewrite_html(raw_html)
+                data = raw_html if console else _rewrite_html(raw_html)
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
                 self.wfile.write(data)
@@ -415,7 +443,7 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             if conn:
                 if reusable:
-                    _POOL.release(conn, BACKEND[0], BACKEND[1])
+                    _POOL.release(conn, backend[0], backend[1])
                 else:
                     try:
                         conn.close()
@@ -590,6 +618,11 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class UnixServer(ThreadingHTTPServer):
+    def get_request(self):
+        # BaseHTTPRequestHandler 在报告请求异常时需要有效的 client_address。
+        client, _ = self.socket.accept()
+        return client, ('localhost', 0)
+
     address_family = socket.AF_UNIX
     allow_reuse_address = True
 

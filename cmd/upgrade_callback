@@ -1,99 +1,11 @@
 #!/bin/bash
-# upgrade_callback — 升级 dsh
-# 离线优先: 若 fpk 内置 node_modules (app/server) 则免联网; 否则在线 npm install (针对当前架构编译).
-# 升级后应用 settings 前端 patch (memory->host).
-set -uo pipefail
-
-APP_NAME="${TRIM_APPNAME:-dsh}"
-APP_DIR="${TRIM_APPDEST:-/var/apps/${APP_NAME}}"
-APP_VOL=""
-if [ -n "${TRIM_PKGVAR:-}" ]; then
-    DATA_DIR="${TRIM_PKGVAR}"
-else
-    if [ -L "${APP_DIR}/home" ]; then
-        APP_HOME="$(readlink -f "${APP_DIR}/home")"
-        APP_VOL="$(printf '%s' "${APP_HOME}" | sed -n 's#^\(/vol[^/]*\)/.*#\1#p')"
-    fi
-    if [ -z "${APP_VOL}" ]; then
-        APP_VOL="$(printf '%s' "${APP_DIR}" | sed -n 's#^\(/vol[^/]*\)/.*#\1#p')"
-    fi
-    if [ -n "${APP_VOL}" ]; then
-        DATA_DIR="${APP_VOL}/@appdata/${APP_NAME}"
-    else
-        DATA_DIR="${APP_DIR}/var"
-    fi
-fi
-# APP_VOL 由 APP_DIR 提取 (同卷), 不写死 /vol4
-LOG="${DATA_DIR}/install.log"
-DSH_OFFLINE=""
-for cand in "${APP_DIR}/target/server/node_modules/@deepseek-ai/dsh/lib/bin.js" \
-            "${APP_DIR}/server/node_modules/@deepseek-ai/dsh/lib/bin.js" \
-            "${APP_DIR}/node_modules/@deepseek-ai/dsh/lib/bin.js"; do
-    [ -f "$cand" ] && DSH_OFFLINE="$cand" && break
-done
-
-echo "[$(date '+%F %T')] upgrade_callback start" >> "${LOG}"
-
-# 检查离线 dsh 包; 若无则在线安装 (针对当前架构编译原生模块)
-if [ ! -f "${DSH_OFFLINE}" ]; then
-    echo "[$(date '+%F %T')] offline dsh package not found; online npm install..." >> "${LOG}"
-    # 使用 fpk 内置 Node.js 26.15.0；不再依赖 fnOS nodejs_v24。
-    NODE_DIR=""
-    for cand in "${APP_DIR}/target/server/runtime/bin" "${APP_DIR}/server/runtime/bin"; do
-        [ -x "$cand/node" ] && NODE_DIR="$cand" && break
-    done
-    if [ -n "${NODE_DIR}" ]; then
-        export PATH="${NODE_DIR}:${PATH}"
-        if [ -f "${NODE_DIR}/../lib/libatomic.so.1" ]; then
-            export LD_LIBRARY_PATH="${NODE_DIR}/../lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
-        fi
-        # 低内存设备 (R2S 等 1GB) 防 OOM: 单线程编译 + 限制 node 堆内存
-        export npm_config_jobs=1
-        export NODE_OPTIONS="--max-old-space-size=512"
-        # npm 缓存目录: 部分用户 HOME 不存在 (如 /home/admin), 改到数据区
-        mkdir -p "${DATA_DIR}/.npm" 2>/dev/null
-        export HOME="${DATA_DIR}"
-        ONLINE_SERVER_DIR=""
-        for cand in "${APP_DIR}/target/server" "${APP_DIR}/server"; do
-            [ -d "$cand" ] && ONLINE_SERVER_DIR="$cand" && break
-        done
-        if [ -n "${ONLINE_SERVER_DIR}" ]; then
-            ( cd "${ONLINE_SERVER_DIR}" && npm install @deepseek-ai/dsh@0.3.0-rc.4 >> "${LOG}" 2>&1 )
-            echo "[$(date '+%F %T')] online npm install exit=$? (node dir: ${NODE_DIR}, server dir: ${ONLINE_SERVER_DIR}, jobs=1, heap=512M)" >> "${LOG}"
-        else
-            echo "[$(date '+%F %T')] ERROR: server directory not found under ${APP_DIR}" >> "${LOG}"
-        fi
-    else
-        echo "[$(date '+%F %T')] ERROR: bundled Node.js runtime not found; cannot install dsh online" >> "${LOG}"
-    fi
-else
-    echo "[$(date '+%F %T')] offline dsh package OK: ${DSH_OFFLINE}" >> "${LOG}"
-fi
-
-# ── 运行时兼容补丁 (与 install_callback 一致, 幂等) ──
-COMPAT_SCRIPT="$(dirname "$0")/patch_runtime_compat.js"
-COMPAT_NODE=""
-for cand in "${APP_DIR}/target/server/runtime/bin/node" "${APP_DIR}/server/runtime/bin/node"; do
-    [ -x "$cand" ] && COMPAT_NODE="$cand" && break
-done
-if [ -n "${COMPAT_NODE}" ] && [ -f "$(dirname "${COMPAT_NODE}")/../lib/libatomic.so.1" ]; then
-    export LD_LIBRARY_PATH="$(dirname "${COMPAT_NODE}")/../lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
-fi
-if [ -f "${COMPAT_SCRIPT}" ] && [ -n "${COMPAT_NODE}" ]; then
-    echo "[$(date '+%F %T')] applying runtime compatibility patches..." >> "${LOG}"
-    "${COMPAT_NODE}" "${COMPAT_SCRIPT}" "${APP_DIR}" >> "${LOG}" 2>&1
-    echo "[$(date '+%F %T')] runtime compatibility patches applied (exit=$?)" >> "${LOG}"
-else
-    echo "[$(date '+%F %T')] WARN: runtime compatibility patch skipped (script/node missing)" >> "${LOG}"
-fi
-
-SYNC_COREPACK="$(dirname "$0")/sync_corepack_runtime.sh"
-if [ -f "${SYNC_COREPACK}" ] && [ -n "${COMPAT_NODE}" ]; then
-    bash "${SYNC_COREPACK}" "${APP_DIR}" >> "${LOG}" 2>&1 \
-        && echo "[$(date '+%F %T')] corepack runtime synced" >> "${LOG}" \
-        || echo "[$(date '+%F %T')] WARN: corepack runtime sync failed" >> "${LOG}"
-fi
-
+set -euo pipefail
+source "$(dirname "$0")/runtime_env.sh"
+LOG="$DATA_DIR/install.log"
+dsh_setup_node >> "$LOG" 2>&1
+dsh_payload migrate >> "$LOG" 2>&1
+# 旧 FPK 的 stop 会保留独立面板，启动新版前先释放它的端口。
+bash "$(dirname "$0")/main" stop-dashboard
 # Web 终端适配: 服务账号登录 shell 修正 (与 install_callback 一致, 幂等)
 # 0.1.7 web 侧边栏终端按 passwd 登录 shell spawn PTY, nologin 服务账号会立即退出.
 if id "${APP_NAME}" >/dev/null 2>&1; then
@@ -110,40 +22,4 @@ if id "${APP_NAME}" >/dev/null 2>&1; then
     esac
 fi
 
-# 应用 settings 前端 patch (memory->host), 与 install_callback 一致, 幂等
-PATCH_SCRIPT="$(dirname "$0")/patch_settings_memory.py"
-SETTINGS_NM_ROOT=""
-for cand in "${APP_DIR}/target/server/node_modules/@deepseek-ai" \
-            "${APP_DIR}/server/node_modules/@deepseek-ai" \
-            "${APP_DIR}/node_modules/@deepseek-ai"; do
-    [ -d "$cand" ] && SETTINGS_NM_ROOT="$cand" && break
-done
-if [ -f "${PATCH_SCRIPT}" ] && [ -n "${SETTINGS_NM_ROOT}" ]; then
-    echo "[$(date '+%F %T')] applying settings memory->host patch (${SETTINGS_NM_ROOT})..." >> "${LOG}"
-    python3 "${PATCH_SCRIPT}" "${SETTINGS_NM_ROOT}" >> "${LOG}" 2>&1
-    echo "[$(date '+%F %T')] settings patch applied (exit=$?)" >> "${LOG}"
-else
-    echo "[$(date '+%F %T')] WARN: settings patch skipped (script=${PATCH_SCRIPT}, root=${SETTINGS_NM_ROOT:-missing})" >> "${LOG}"
-fi
-
-
-# === workspace symlink creation (dsh monorepo) ===
-SERVER_DIR="${APP_DIR}/target/server"
-if [ -d "${SERVER_DIR}/packages" ] && [ -d "${SERVER_DIR}/node_modules" ]; then
-    NM="${SERVER_DIR}/node_modules/@deepseek-ai"
-    mkdir -p "${NM}"
-    for f in "${SERVER_DIR}"/vendor/*/package.json "${SERVER_DIR}"/packages/*/*/package.json "${SERVER_DIR}"/apps/*/package.json; do
-        [ -f "${f}" ] || continue
-        name=$(grep -o '"name": *"@deepseek-ai/[^"]*"' "${f}" 2>/dev/null | head -1 | sed 's/"name": *"@deepseek-ai\///;s/"//')
-        [ -z "${name}" ] && continue
-        dir=$(dirname "${f}")
-        rel_dir="${dir#"${SERVER_DIR}"/}"
-        target="${NM}/${name}"
-        if [ ! -e "${target}" ]; then
-            ln -s "../../${rel_dir}" "${target}" 2>/dev/null
-        fi
-    done
-    echo "[$(date '+%F %T')] workspace symlinks created: $(ls "${NM}" 2>/dev/null | wc -l)" >> "${LOG}"
-fi
-
-exit 0
+echo "[$(date '+%F %T')] 控制台升级完成" >> "$LOG"

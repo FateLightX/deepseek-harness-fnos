@@ -1,5 +1,7 @@
 # dsh 访问方式说明 & 统一网关 /app/dsh（已打通）
 
+从 FPK 1.0.0 起，桌面 iframe 打开 `/app/dsh/console/`，由同一网关转发到控制台。`/app/dsh/` 和 `/app/dsh` 提供 dsh 网页。
+
 > 说明 dsh（DeepSeek Harness）fnOS 应用的**正式访问方式**，以及统一网关
 > `/app/dsh` 的**打通过程** —— 2026-10 起 DDNS / 自定义域名 HTTPS 场景的正解入口。
 
@@ -11,7 +13,7 @@
 |------|------|------|
 | **局域网直连** | `http://<NAS_IP>:28000` | 局域网 / Tailscale 直接访问 |
 | **FN Connect 域名** | `https://dsh.<FN_ID>.fnos.net` 或走 fnOS 网页 | 远程访问 |
-| **统一网关（推荐）** | fnOS 网页内的**桌面图标**，或 `https://<访问域名>/app/dsh/` | 与访问 fnOS 的域名/协议同源；DDNS 自定义域名场景的正解 |
+| **统一网关（推荐）** | `https://<访问域名>/app/dsh/` | 与访问 fnOS 的域名/协议同源；DDNS 自定义域名场景的正解 |
 
 > dsh web 绑定 `0.0.0.0:28000`（经 `cordis.patch.yml` 覆盖）供局域网直连；
 > 统一网关入口由 fnOS HTTPS 终结 + fnOS 登录保护，**无需对外暴露 28000**。
@@ -35,7 +37,7 @@ appcenter 数据库补 `gateway_socket` / `gateway_prefix` 后仍 Not Found，�
    `gateway_socket = /var/apps/<app>/target/app.sock` 与 `gateway_prefix = /app/<appname>`
    （2026-10 前的版本缺这一条，数据库字段为空 → 网关确实无路由）
 2. `app/ui/config` 声明 `"microApp": true` + `"gatewaySocket": "app.sock"` +
-   `"gatewayPrefix": "/app/dsh"` + `"url": "/app/dsh/"` → 桌面图标经网关加载
+   `"gatewayPrefix": "/app/dsh"` + `"url": "/app/dsh/console/"` → 桌面图标经网关加载
 3. `cmd/proxy.py` 两处修复：
    - **剥离 `/app/dsh` 前缀**再转发（此前缺失，是"Not Found"的直接原因）
    - **`Origin` / `Referer` 头同步改写为回环地址** —— dsh fence 校验

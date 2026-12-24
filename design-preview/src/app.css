@@ -1,0 +1,44 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+  font: 14px/1.55 Inter, -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
+  color: #f2f5f3;
+  background: #101312;
+  font-variant-numeric: tabular-nums;
+}
+
+section {
+  min-width: 0;
+  padding: clamp(16px, 2.4vw, 24px);
+  border: 1px solid #303933;
+  border-radius: 14px;
+  background: #191e1b;
+}
+
+.row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+h2 { font-size: 16px; font-weight: 650; }
+dt, .muted, .update p { font-size: 13px; color: #a5b1aa; }
+dd { margin-top: 5px; font-weight: 600; overflow-wrap: anywhere; }
+.good, .update .good { color: #a6edbf; }
+.warn, .update .warn { color: #ffd091; }
+
+button, .primary {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  padding: 8px 13px;
+  border-radius: 8px;
+  border: 1px solid #455149;
+  font-size: 13px;
+  cursor: pointer;
+}
+.primary { background: #b9f4ce; color: #102417; font-weight: 650; border-color: transparent; }
+button:hover:enabled, a:hover { border-color: #a6edbf; filter: brightness(1.12); }
+button:disabled { opacity: .55; cursor: default; }
+:focus-visible { outline: 2px solid #b9f4ce; outline-offset: 3px; }
+.update { background: #24241e; border-radius: 10px; padding: 17px; overflow-wrap: anywhere; }
+.update strong { font-size: 17px; }
+.update p, .update button { margin-top: 10px; }
+.track, progress { width: 100%; height: 5px; display: block; margin-top: 10px; border-radius: 10px; overflow: hidden; background: #354239; accent-color: #95deb0; }
+.track i { display: block; height: 100%; background: #95deb0; }

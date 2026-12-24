@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # =============================================================================
-# prune-fpk-bloat.sh — 打包前裁剪 node_modules 与内置 npm 的非运行时冗余文件
+# prune-fpk-bloat.sh — 打包前裁剪 dsh 运行包中的非运行时冗余文件
 # -----------------------------------------------------------------------------
 # 目标: 缩减 fpk 体积与小文件数量 (加速下载、上传、热更新 tar -zxf 与 chown -RH),
 # 同时严格保留所有运行时代码、原生模块、LICENSE 及 @deepseek-ai/* 内部资源文件.
@@ -15,13 +15,8 @@ SERVER_DIR="${1:-app/server}"
 before_kb="$(du -sk "${SERVER_DIR}" | awk '{print $1}')"
 before_files="$(find "${SERVER_DIR}" -type f | wc -l | tr -d ' ')"
 
-# 1. 内置 npm 文档 / manpage (运行时无需)
-NPM_DIR="${SERVER_DIR}/runtime/lib/node_modules/npm"
-if [ -d "${NPM_DIR}" ]; then
-    rm -rf "${NPM_DIR}/docs" "${NPM_DIR}/man" 2>/dev/null || true
-fi
+# 裁剪 CI 临时目录中的依赖。
 
-# 2. node_modules 裁剪
 NM_DIR="${SERVER_DIR}/node_modules"
 if [ -d "${NM_DIR}" ]; then
     # 2a) 全局移除 TypeScript 类型声明与 sourcemap (所有包运行时均不加载)

@@ -4,13 +4,13 @@
 
 # DeepSeek Harness for fnOS
 
-**把 DeepSeek 官方 Agent 浏览器 UI（DeepSeek Harness / dsh）装成飞牛 fnOS 常驻应用：离线安装免联网，局域网与 FN Connect 直连，自带 28001 管理面板**
+**在飞牛 fnOS 上运行 DeepSeek Harness，通过桌面控制台管理 dsh 版本和进程。**
 
 [![Release](https://img.shields.io/github/v/release/FateLightX/deepseek-harness-fnos?label=%E7%89%88%E6%9C%AC&color=2563eb)](https://github.com/FateLightX/deepseek-harness-fnos/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/FateLightX/deepseek-harness-fnos/total?label=%E4%B8%8B%E8%BD%BD&color=16a34a)](https://github.com/FateLightX/deepseek-harness-fnos/releases)
 [![Platform](https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-%E9%A3%9E%E7%89%9B%20fnOS%20%28x86%29-6b7280)](#下载)
 [![Upstream dsh](https://img.shields.io/github/package-json/dependency-version/FateLightX/deepseek-harness-fnos/@deepseek-ai/dsh?filename=app%2Fserver%2Fpackage.json&label=%E4%B8%8A%E6%B8%B8%20dsh&color=4d6bfe)](https://github.com/deepseek-ai/deepseek-harness)
-[![Node](https://img.shields.io/badge/Node.js-26.15.0%20built--in-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
+[![Node](https://img.shields.io/badge/Node.js-fnOS%20nodejs__v26-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
 [![License](https://img.shields.io/github/license/FateLightX/deepseek-harness-fnos?label=%E8%AE%B8%E5%8F%AF&color=f59e0b)](LICENSE)
 
 [下载](#下载) · [功能](#功能) · [快速开始](#快速开始) · [访问方式](#访问方式) · [管理面板](#管理面板) · [配置](#配置) · [贡献者致谢](#贡献者致谢) · [更新日志](CHANGELOG.md)
@@ -28,146 +28,41 @@
 | x86 | `dsh-<版本>-iframe-x86.fpk` | **推荐**：fnOS 桌面窗口内打开 |
 | x86 | `dsh-<版本>-x86.fpk` | 桌面图标在浏览器新标签页打开 |
 
-> 版本号格式为「上游 `@deepseek-ai/dsh` 发行版 + 纯数字本地构建段」（如 `0.3.0-rc.4`、`0.3.0-rc.4.1`）。上游升级时对齐上游号，纯本地修复重发布时构建段递增，保证每个 fpk 版本号唯一且严格递增 —— 同号重打包会被 fnOS 判「已安装」静默跳过。详见 [docs/packaging-fpk.md](docs/packaging-fpk.md)。
-> 全部为**x86 离线包**（内置 x86_64 `node_modules`、官方 Node.js `26.15.0`、`libatomic.so.1` 与 corepack），安装时无需联网拉取 dsh；0.3 依赖树更大，单个 fpk 会明显大于旧版。0.1.7 起 fpk 超过 Gitee 附件 100 MB 上限，**安装包只在 GitHub Release 提供**。
-> 依赖应用：只声明 **bunjs**（manifest `install_dep_apps = bunjs`）。Node.js 26.15.0、npm、npx、corepack 与 libatomic 全部随 fpk 内置，不再依赖或安装 fnOS `nodejs_v24`。
-> 当前仅提供 x86_64 离线安装包，构建与发布流程均为 x86。
-
-## 架构
-
-<div align="center">
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/architecture.svg">
-  <img src="docs/architecture-light.svg" width="860" alt="DeepSeek Harness 架构">
-</picture>
-
-</div>
+主应用适用于 x86_64。fnOS 应用中心提供 `nodejs_v26`（Node.js 26.13.1 及以上的 26.x 版本）和 `bunjs`。控制台与 dsh 使用独立版本，运行包由 GitHub Actions 从官方 npm 包和仓库锁文件构建。
 
 ## 功能
 
-**离线自托管**
-- **安装免联网**：`@deepseek-ai/dsh`、`node_modules`、官方 Node.js `26.15.0`、`libatomic.so.1` 与 corepack 随 fpk 内置；只有离线包缺失时才回退到在线 `npm install`（单线程 + 512 MB 堆，照顾 1 GB 内存的小设备）
-- **x86 离线包**：GitHub Actions 在线产出 iframe / url 两个变体，安装免联网
-- **常驻服务**：以应用专属账号 `dsh` 运行（`run-as: package`），由 `cmd/main` 管理 start / stop / status / restart
-
-**访问与安全**
-- **局域网直连**：通过 `cordis.patch.yml` 把 dsh web 绑定到 `0.0.0.0:28000`（dsh CLI 本身拒绝 `--host 0.0.0.0`）
-- **信任围栏**：`/api/*` 校验 Host / Origin，只放行回环地址 + `--trusted-host` 列表（启动时自动探测的本机 IP + `fnos.net` / `5ddd.com` + `trusted_hosts.conf` 中的域名），其余来源 403
-- **桌面免 401**：上游 0.3 的浏览器 Token 已重构为 Connection Authentication Provider；运行时补丁让已通过 Host / Origin 围栏的请求使用 owner Peer（等效「围栏即认证」）
-- **FN Connect / DDNS 远程访问**：安装向导或应用设置里填 FN ID / 自定义域名，自动写入信任域，远程访问不再 403
-- **设置页 host 模式**：构建期补丁让非回环访问（局域网 IP、FN Connect 域名）也能读写服务端配置，插件 / 模型设置不再空白
-
-**运维**
-- **28001 管理面板**：服务状态、三路日志、插件启停 / 删除 / 安装、版本检查、一键重启 dsh、一键下载并热安装更新（见 [管理面板](#管理面板)）
-- **启动自愈**：启动前把 `.credentials.yaml` / `.env` 修正为 600 权限、清理占用 28000 端口的残留进程、修正被 root 误建的 `.gitconfig` 权限
-- **数据保留**：升级不动数据区，卸载脚本只清理日志与 pid，都不删除 `dsh_home`（工作空间、会话、API Key、代理与信任域配置）
-
-**Agent 运行环境**
-- dsh 的 Agent / bash 工具可直接使用 `node` / `npm` / `npx` / `pnpm` / `yarn` / `corepack` / `bun`（Node 工具链来自包内运行时，`bun` 来自依赖应用；启动时自动加入 PATH）
-- npm 全局安装与 corepack 缓存都指向数据区，不占系统盘
-
-**官方插件兼容**
-- **语音输入（实验性）**：官方 `@deepseek-ai/dsh-experimental-voice-input-bundle`（本地 SenseVoice 转写）在 fpk 下完整可用 —— 模型下载走 `proxy.conf` 代理，麦克风走 FN Connect HTTPS 入口或浏览器标志位启用；实测记录与局域网方案见 [语音输入插件兼容指南](docs/dsh-voice-input.md)
+- 在 fnOS 桌面查看 dsh 运行时间、端口、架构和依赖状态。CPU 和 RSS 每 5 秒刷新，统计 dsh 及子进程。
+- 在线安装或更新 dsh，下载后验证 SHA-256。切换时仅重启 dsh，启动或健康检查失败会尝试恢复上一版本。
+- 支持 fnOS 统一网关、局域网和 FN Connect，保留共享工作区、会话与插件配置。
 
 ## 快速开始
 
-### 安装
+1. 在 fnOS 应用中心安装上述依赖，选择手动安装主应用 FPK。安装向导可填写 API Key、出站代理、FN ID 和自定义域名。
+2. 打开桌面控制台，点击「安装 dsh」。首次安装需要 NAS 能访问 GitHub API 和 Release 下载地址。如果发布页暂时只有 FPK，请等待维护者发布对应的运行包。
+3. 服务就绪后点击「打开 DeepSeek Harness」，浏览器进入 `/app/dsh/`。
 
-1. 从 [Releases](https://github.com/FateLightX/deepseek-harness-fnos/releases/latest) 下载 x86 fpk（推荐 `iframe` 变体），在 fnOS 应用中心选择**手动安装**
-2. 安装向导（所有项都可留空，之后再配）：
+### 从 v0.3.0-rc.4.1 迁移
 
-   | 字段 | 说明 |
-   | --- | --- |
-   | DeepSeek API Key | `sk-` 开头，写入数据区 `dsh_home/.env` |
-   | 代理 IP / 代理端口 | 两项都填才生效，拼成 `http://IP:端口` 写入 `proxy.conf`；访问 GitHub / 外部 API 超时再填 |
-   | FN Connect ID | 只填 ID（如 `techysy`），自动生成 `<ID>.fnos.net`、`dsh.<ID>.fnos.net` 信任域；`fnos.net` 与 `5ddd.com`（飞牛两条域名后缀）已内置 |
-   | 自定义域名 | 用自己的域名做 DDNS 远程访问时填完整域名（不带 `https://`），追加到信任域 |
+保留已安装的 dsh，在应用中心用新版 FPK 覆盖升级。升级初始化会把原来的 dsh 0.3.0-rc.4 依赖复制到应用数据区，校验后建立 `releases/current`。再次升级时优先使用已经激活的版本。已有共享工作区和凭据沿用原路径。迁移期间需预留一份依赖目录的空间。
 
-3. 在 fnOS 桌面打开 **DeepSeek Harness** 图标进入 UI；或浏览器访问 `http://<NAS_IP>:28000`
-
-### 升级
-
-- **应用中心**：下载新版 fpk 后手动安装覆盖，数据区保留
-- **管理面板一键更新**：`http://<NAS_IP>:28001/` →「一键下载到 NAS」→「安装更新」（需先做一次 sudo 授权，见 [管理面板](#管理面板)）
-
-### 卸载
-
-卸载前先停止 dsh 与网关代理，卸载后清理数据区的 `*.log` / `*.pid`；`dsh_home` 不会被卸载脚本删除，重装后数据仍在。
+旧版面板的「强制覆盖」会跳过应用中心升级回调。首次迁移请使用应用中心，手工预迁移和恢复步骤见 [打包与迁移指南](docs/packaging-fpk.md)。
 
 ## 访问方式
 
-| 入口 | 地址 | 说明 |
-| --- | --- | --- |
-| **fnOS 桌面图标** | 随 fnOS 访问方式自适应（走统一网关 `/app/dsh`） | 推荐入口：局域网、DDNS、FN Connect 下都可用，自带 fnOS 登录保护 |
-| **统一网关** | `https://<访问域名>/app/dsh/` | 与访问 fnOS 的域名/协议同源 —— **DDNS / 自定义域名的正解入口**，免暴露 28000、无混合内容问题 |
-| **局域网 / Tailscale** | `http://<NAS_IP>:28000` | 直连端口；本机所有非回环 IPv4 启动时自动加入信任列表 |
-| **FN Connect** | `https://dsh.<FN_ID>.fnos.net` | 需在安装向导 / 应用设置中填写 FN ID；`https://<FN_ID>.fnos.net`、`https://fnos.net/<FN_ID>` 同样被信任。飞牛 `5ddd.com` 后缀域名已内置信任，无需填写 |
-| **自定义域名（DDNS）** | `https://<你的域名>` | 需在安装向导 / 应用设置中填写自定义域名（28000 直连信任面）；走网关则无需填写 |
-| **管理面板** | `http://<NAS_IP>:28001/` | 与 dsh 相同的信任面 |
-
-> 统一网关细节与打通过程见 [docs/dsh-access-and-gateway.md](docs/dsh-access-and-gateway.md)。远程场景推荐网关入口；28000 直连入口保留。
-
-**安全机制**（0.3.0-rc.4.1 现状，补丁均为幂等，每次启动 / 安装时自动检查）：
-
-| 机制 | 实现 | 说明 |
-| --- | --- | --- |
-| 0.0.0.0 绑定 | `cmd/main` 写 `dsh_home/profiles/web/cordis.patch.yml` | 覆盖 webserver 的 host / port |
-| 信任围栏 | `cmd/main` 以单个 `--trusted-host` 传入全部信任值 | 该参数是 variadic，重复写 flag 只保留最后一个 |
-| 桌面免 401 | `cmd/patch_runtime_compat.js` 让 0.3 Authentication Provider 返回 `connection.browserPeer` | 结果写入 `app.log`；**请勿把 28000 / 28001 暴露到不受信任的网络** |
-| 附件权限隔离 | `cmd/patch_runtime_compat.js` 限制 `ensureDurableDirectory` 边界为 dsh_home（issue #9） | 防止越界同步 `@appshare` 父目录报 EACCES |
-| 特权 API 放行 | 0.3 原生 trustedHosts；统一脚本保留旧版回退 | 局域网 API 不再回环钉扎 |
-| 设置页 host 模式 | 构建期 `cmd/patch_settings_memory.py`，安装 / 升级时再补一次 | 非回环访问读写服务端配置 |
-
-> 📖 围栏与回环限制详解：[docs/dsh-loopback-restriction.md](docs/dsh-loopback-restriction.md)
+| 入口 | 用途 |
+| --- | --- |
+| `/app/dsh/console/` | fnOS 桌面管理窗口，首次安装即可访问 |
+| `/app/dsh/` | DeepSeek Harness 网页，通过 fnOS 统一网关访问 |
+| `http://<NAS_IP>:28000/` | 局域网直连 dsh |
+| `http://<NAS_IP>:28001/` | 管理控制台，直接访问时建议通过 fnOS 网关打开 dsh 网页 |
+| `http://<NAS_IP>:28001/advanced/` | 原有日志、插件、代理和管理工具 |
 
 ## 管理面板
 
-0.1.5-rc.2 起内置独立管理面板（`cmd/dashboard.js`，零依赖纯 node），随 dsh 自动启动，浏览器打开 **`http://<NAS_IP>:28001/`**：
+「检查更新」查询本仓库发布的 Linux x86_64 运行包。运行包下载支持取消，校验通过后切换，保留一个上一版本。需要手动恢复时选择「回滚」。程序回滚仅切换运行包，工作区和数据库由 dsh 自行管理。
 
-| 功能 | 说明 |
-| --- | --- |
-| **总览** | dsh web 进程 / 健康检查 / 运行时长、网关代理、fpk 与已装 dsh 版本、磁盘占用（数据区 + 语音模型缓存 + update 目录） |
-| **日志查看** | `app.log`（生命周期）/ `dsh.log`（dsh 输出）/ `dashboard.log`（面板），关键字一键过滤（error / EADDRINUSE / patch / share:）+ tail 尾部 + 5 秒自动刷新 |
-| **插件管理** | 数据源合并 bundles ∪ dependencies：第三方插件与**官方实验性插件**（`@deepseek-ai/dsh-experimental-*`，如语音输入）**禁用 / 启用 / 删除 / 安装**（改 `profiles/web/package.json` 的 bundles，重启 dsh 生效）；官方插件安装时自动钉到已装 dsh 版本（安装前明示确认），默认源失败回退 npmmirror，失败原因可读化；官方插件与 dsh 版本一致性检查 |
-| **版本检查** | 上游版本优先取 GitHub `deepseek-ai/deepseek-harness` 的 Release Tag，取不到回退 npmmirror / npmjs；本项目最新 Release 取新 GitHub 仓库；fpk 升级后首访显示更新横幅 |
-| **一键重启 dsh** | 经 `cmd/main restart` 执行，面板自身不受影响 |
-| **重启面板** | 工具栏按钮 / `POST /api/dashboard/restart`：热安装覆盖 `cmd/dashboard.js` 后重载面板进程以加载新代码（热安装成功时会自动执行） |
-| **📥 一键更新** | 从 GitHub 直链下载本机架构的 iframe 变体 fpk（**实时进度条**：百分比 / 速度 / 剩余时间；**停滞看门狗**：60 秒无数据自动中止；**停止按钮**任意阶段生效；**下载目录可选** —— fnOS ≥ 1.34.0 经[开放平台 API](https://developer.fnnas.com/api/overview/)读取应用授权目录，老系统回退默认 `dsh_home/update/`），再点「安装更新」经 `appcenter-cli install-fpk` 完成安装与重启；sudo 白名单一次配置永久生效（仅限所选目录内的 fpk），面板可探测已授权状态 |
-| **⬆️ 上传 fpk 安装** | NAS 拉不到 GitHub 时的离线通道：在本机浏览器选择 Release 的 `.fpk` 直接上传到 NAS 的 update 目录，随后一键安装 / 强制覆盖热安装，全程不依赖 NAS 访问外网；流式落盘（大文件不进内存）、zip 魔数校验、600 MB 上限、60 秒空闲看门狗、中断自动清理、路径穿越防护；目录内有多个 fpk 时可逐个选择安装 |
-| **出站代理** | 面板内配置 GitHub 代理（HTTP CONNECT 隧道），与 dsh 主进程共用 `proxy.conf`，面板立即生效、dsh 重启后生效 |
-| **界面** | UI 对齐 [CreditDaddy](https://github.com/techysy/CreditDaddy) 设计语言（视图导航 / panel+toolbar / 卡片 / 胶囊状态 / SVG 图标 / dsh 鲸鱼 logo），日 / 夜主题、中英双语 |
-
-- 信任面与 dsh 一致：本机 / 局域网 IP、`fnos.net` / `5ddd.com` 及其子域、`trusted_hosts.conf` 自定义信任域可访问，其余来源 403
-- 面板日志写入数据区 `dashboard.log`；`cmd/main stop` 不停面板，卸载时由 `uninstall_callback` 显式停止
-
-**启用热更新**（一次性，SSH 到 NAS 执行；面板「已下载的更新」卡片会给出**跟随当前下载目录**的完整命令，直接复制即可）：
-
-```bash
-# 默认下载目录 (共享工作区) 的白名单示例:
-echo 'dsh ALL=(root) NOPASSWD: /usr/local/bin/appcenter-cli install-fpk /vol*/@appshare/dsh/dsh_home/update/*' | sudo tee /etc/sudoers.d/dsh-hotfix
-sudo chmod 440 /etc/sudoers.d/dsh-hotfix
-```
-
-白名单是永久生效的精确路径授权：仅允许 `appcenter-cli install-fpk` 安装该目录内的 fpk，无法执行其他命令。授权状态面板会自动探测显示；若下载目录换到其他授权目录，按面板提示更新白名单路径即可。不授权则按钮提示失败，可改用应用中心手动安装（fpk 已下载在工作区 `update/` 或所选下载目录）。
-
-### 独立桌面窗口应用（DSH 管理面板）
-
-由于 fnOS 架构限制每个 fpk 安装包仅允许注册一个桌面启动图标（`desktop_applaunchname`），为了让用户在飞牛桌面上拥有独立的 **DSH 管理面板** 快捷窗口（类似 [Hermes Agent](https://github.com/techysy/hermes-dashboard-fnos)），本项目提供了独立的伴生桌面窗口应用：
-
-- **应用标识**：`dsh-dashboard`（桌面名称「**DSH 管理面板**」）
-- **通用架构**：纯 Python 标准库网关代理，`platform = all`
-- **网关集成**：支持 fnOS 统一网关（`microApp: true`）与 DDNS 远程访问，自动将路径重写与 Host 回环映射，透明代理至本机 `127.0.0.1:28001`
-- **独立维护**：源码位于本仓库 `dashboard-app/` 目录，由独立的 GitHub Actions 工作流（`.github/workflows/build-dashboard-app.yml`）按需手动打包，无需频繁与上游 dsh 同步
-
-安装主程序 `dsh` 后，直接在 Releases 下载 `dsh-dashboard-v1.0.2.fpk` 在应用中心手动安装，即可在飞牛桌面获得独立的管理面板窗口图标。
-
-<details>
-<summary><b>旧版本 fpk 加装管理面板</b></summary>
-
-把仓库中的 `cmd/dashboard.js` 与最新 `cmd/main` 拷到 `/var/apps/dsh/cmd/`，重启 dsh 即可。从 Windows 拷贝时注意把 CRLF 转成 LF（否则报 `$'\r': command not found`）。
-
-</details>
+fnOS 控制台随主包安装。已装的 `dsh-dashboard` 可继续用作独立快捷方式。引导程序、管理界面和网关由 fnOS 应用中心升级。
 
 ## 配置
 
@@ -209,25 +104,14 @@ PROXY=http://127.0.0.1:7890
 
 应用设置页的字段留空表示保留当前值；修改后重启应用生效。
 
-### 端口与数据区
+### 数据目录
 
-| 服务 | 端口 / 路径 | 说明 |
-| --- | --- | --- |
-| dsh web | `0.0.0.0:28000` | DeepSeek Harness 浏览器 UI（`TRIM_SERVICE_PORT` 可覆盖） |
-| 管理面板 | `0.0.0.0:28001` | `dashboard.js` |
-| 网关 socket | `/var/apps/dsh/target/app.sock` → `proxy.py` | 统一网关 `/app/dsh`（DDNS / HTTPS 入口，见 [访问方式](#访问方式)） |
-
-数据分两处存放 —— **工作空间放共享目录**（文件管理器可见、SMB 可共享、卸载不删），**凭据留在数据区**（不对外暴露）：
-
-| 位置 | 路径 | 内容 |
-| --- | --- | --- |
-| 共享目录 | `/vol<N>/@appshare/dsh/dsh_home` | dsh 的 `HOME`：`profiles/web/`（插件与 `cordis.patch.yml`）、会话 / 工作空间文件、`update/`（热更新下载）、`.npm-global` / `.npm` / `.corepack` |
-| 数据区 | `/vol<N>/@appdata/dsh` | 生命周期日志（`app.log` / `dsh.log` / `proxy.log` / `dashboard.log`）、`install.log` / `config.log`、pid、`dsh-web-url.txt` |
-| 数据区 | `/vol<N>/@appdata/dsh/dsh_home` | **凭据类**：`.env`（API Key）、`.credentials.yaml`、`proxy.conf`、`trusted_hosts.conf`、迁移标记 `.migrated-to-share` |
-
-> 凭据以软链形式接入共享 `HOME`（dsh 仍从同一 HOME 读取），真实文件始终留在数据区。
-> **卸载行为**：`@appshare` 是 `config/resource` 声明的共享目录，fnOS 卸载时**不清理**——工作空间与会话得以保留；`@appdata` 会被清理，凭据随之移除（重装后重填，符合预期）。
-> 老版本（数据全部在 `@appdata/dsh/dsh_home`）首次启动会自动迁移到上述布局：**逐文件校验大小**，任一文件不符即整体回退旧布局并保留原数据，下次启动重试。
+| 位置 | 内容 |
+| --- | --- |
+| `@appdata/dsh/releases/` | 版本目录、当前版本 `current` 和上一版本 `previous` |
+| `@appdata/dsh/dsh_home/` | API Key、登录凭据、出站代理、信任域 |
+| `@appshare/dsh/dsh_home/` | 工作区、插件、会话、npm 和 Corepack 缓存 |
+| `@appdata/dsh/` | 日志、PID 和 `workspace.active` |
 
 ## Agent 环境命令
 
@@ -235,11 +119,11 @@ PROXY=http://127.0.0.1:7890
 
 | 命令 | 来源 | 版本验证 | 数据落点 |
 | --- | --- | --- | --- |
-| `node` | fpk 内置官方 Node.js | `node -v` → `v26.15.0` | — |
-| `npm` / `npx` | fpk 内置 Node.js | `npm -v` | 全局安装 → 数据区 `dsh_home/.npm-global` |
-| `pnpm` / `yarn` | fpk 内置 corepack 依赖 | `pnpm --version` | corepack 缓存 → 数据区 `dsh_home/.corepack` |
+| `node` | fnOS `nodejs_v26` | `node -v` → 26.x | — |
+| `npm` / `npx` | fnOS `nodejs_v26` | `npm -v` | 全局安装 → 数据区 `dsh_home/.npm-global` |
+| `pnpm` / `yarn` | dsh payload 内 corepack | `pnpm --version` | corepack 缓存 → 数据区 `dsh_home/.corepack` |
 | `bun` | bunjs 依赖 | `bun --version` | — |
-| `corepack` | fpk 内置 corepack 依赖 | `corepack --version` | — |
+| `corepack` | dsh 运行包中的 Corepack | `corepack --version` | — |
 
 ```bash
 # 一键验证全部命令
@@ -248,106 +132,19 @@ node -v && npm -v && pnpm --version && yarn --version && bun --version
 
 完整命令兼容矩阵与实测版本号见 [docs/dsh-nodejs-commands.md](docs/dsh-nodejs-commands.md)。
 
-## 项目结构
+## 构建与发布
 
-```
-deepseek-harness-fnos/
-├── app/
-│   ├── server/                  package.json 声明 @deepseek-ai/dsh；打包时生成离线 node_modules + runtime/
-│   └── ui/                      桌面入口配置 config（iframe / url）与图标
-├── cmd/
-│   ├── main                     start / stop / status / restart：运行时补丁、信任域、启动 dsh + proxy + 面板
-│   ├── install_* · upgrade_*    安装 / 升级：写 .env / proxy.conf / trusted_hosts.conf、settings 补丁、离线包检查
-│   ├── config_*                 应用设置页保存（代理 / FN ID / 自定义域名）
-│   ├── uninstall_*              停止进程、清理日志与 pid
-│   ├── dashboard.js             28001 管理面板
-│   ├── proxy.py                 统一网关代理（app.sock → 127.0.0.1:28000）
-│   ├── patch_runtime_compat.js 0.3 Authentication Provider / 附件 / wildcard 兼容补丁
-│   ├── patch_workspace_default.js 0.3 默认工作区 registry 迁移
-│   ├── sync_corepack_runtime.sh 将 corepack 依赖同步进 Node 26 runtime
-│   └── patch_settings_memory.py 设置页 memory→host 补丁
-├── dashboard-app/               DSH 管理面板独立桌面窗口应用（伴生 fpk 包，platform = all 通用架构）
-│   ├── app/ui/config            桌面入口配置（iframe / microApp: true / app.sock）
-│   ├── cmd/main · proxy.py      生命周期脚本与网关代理（/app/dsh-dashboard → 127.0.0.1:28001）
-│   └── manifest · VERSION       dsh-dashboard 应用清单与版本
-├── config/                      privilege（run-as package）· resource（data-share 声明）
-├── wizard/                      install（安装向导）· config（应用设置页）
-├── scripts/                     离线打包、补丁注入、401 热修、Release 通知、临时测试脚本
-├── docs/                        打包 / 访问 / 回环限制 / Node 环境 / 上游同步文档，forum-templates/ 论坛发帖模板
-├── .github/workflows/           build-fpk.yml（x86 在线打包 + 上传 Release）· build-dashboard-app.yml
-├── manifest · VERSION           fpk 清单与版本号
-├── ICON.PNG · ICON_256.PNG      应用图标
-├── CHANGELOG.md · test log.md   更新日志 / 各版本测试报告
-└── LICENSE
-```
-
-<details>
-<summary><b>开发者：打包、补丁与发版</b></summary>
-
-两条打包路径产出一致的 fpk（url 版 + iframe 版），详见 [docs/packaging-fpk.md](docs/packaging-fpk.md)。
-
-**GitHub Actions 在线打包（推荐）**：`build-fpk.yml`，手动触发，仅构建 x86
-
-```bash
-gh workflow run build-fpk.yml --ref main
-gh run watch                                             # 产物: gh run download <run-id>
-# 打包完成后直接上传到 Release（不存在则创建，同名资产覆盖）
-gh workflow run build-fpk.yml -f release_tag=v0.3.0-rc.4.1
-```
-
-**伴生管理面板窗口应用在线打包**：`build-dashboard-app.yml`，按需手动触发
-
-```bash
-gh workflow run build-dashboard-app.yml --ref main
-# 可选：把 fpk 作为附加产物挂到 dsh 主应用已有的 Release 上（伴生应用不单独打 tag）
-gh workflow run build-dashboard-app.yml -f release_tag=v0.3.0-rc.4.1
-```
-
-| 输入 | 说明 | 默认 |
-| --- | --- | --- |
-| `dsh_version` | 临时覆盖 `@deepseek-ai/dsh` 版本；留空用 `app/server/package.json` | 空 |
-| `release_tag` | 打包后自动上传 fpk 到该 tag 的 Release；留空只产出 artifacts（保留 14 天） | 空 |
-
-流程：校验 manifest 必需字段（`install_dep_apps = bunjs`、`appname = dsh`、`version`）→ 准备内置 Node.js 26.15.0 → npm install + corepack runtime 同步 → 应用 runtime / crypto / settings 补丁（未命中即失败）→ 下载 fnpack 1.2.1 → 删除 symlink（fnpack 不支持）→ 设置 `manifest.platform` → 打 url / iframe 两个 fpk。
-
-**离线脚本**（NAS 本机）：
-
-```bash
-bash scripts/build-x86-offline.sh                                  # x86：url + iframe，交付到应用中心扫描目录
-```
-
-依赖 curl、xz、fnpack、python3；Node.js 运行时由脚本自动下载并校验 SHA-256。fnpack 1.2.4 拒绝 `-rc` 版本号，`build-x86-offline.sh` 检测到本机 fnpack 不是 1.2.1 时会临时下载 1.2.1 并放到 PATH 前部。
-
-**版本号策略**：`manifest.version` = 上游版本 + 纯数字构建段；上游升级时对齐上游号，本地补丁 / 修复重发布时构建段 +1（如 `0.3.0-rc.4` → `0.3.0-rc.4.1`），避免 fnOS 同号跳过。
-
-**本地补丁**（同步上游后必须逐项核对，见 [docs/upstream-sync-checklist.md](docs/upstream-sync-checklist.md)）：
-
-| 补丁 | 位置 | 时机 |
-| --- | --- | --- |
-| 0.3 Authentication Provider 放行 + 附件 EACCES + webserver wildcard → 对应上游包 | `cmd/patch_runtime_compat.js` | 构建期 + 安装 / 升级 + 每次启动 |
-| crypto.randomUUID polyfill → `dsh-web-frontend/dist/index.html` | `scripts/inject_crypto_polyfill.py` | 构建期（上游前端已不引用，保留无害） |
-| settings memory→host → `dsh-client-ui-settings(-models)/lib/client.js` | `cmd/patch_settings_memory.py` | 构建期 + 安装 / 升级 |
-| 旧版特权 API / `isAuthenticated` 兼容 | `cmd/main` 内联回退（0.3 由统一脚本处理） | 脚本缺失时 |
-
-新增补丁时 `build-fpk.yml` 与 `build-x86-offline.sh` 两处都要加。改 host / 信任逻辑只动 `cmd/main`，无需重新打包。
-
-**发版**
-
-1. 更新 `app/server/package.json` 并 `npm install --package-lock-only` 同步 lock
-2. 更新 `VERSION`、`manifest`（version / desc / changelog）、`CHANGELOG.md`
-3. 触发一次 `build-fpk.yml` 并传 `release_tag`；再用正式说明（如 `release-<版本>/notes.md`）替换自动生成的 Release 正文。Release 不勾选 prerelease，保证 `/releases/latest` 可用
-
-**测试脚本**：`scripts/test_polyfill_header.js`、`scripts/test_lan_browser.py` 是针对特定环境的手工验证脚本（需已安装的 `node_modules` / 本地 Chrome 远程调试及写死的局域网 IP），不是自动化测试套件；各版本的装机测试记录在 [test log.md](test%20log.md)。
-
-</details>
+- `build-fpk.yml` 生成两个轻量 FPK。`release_tag` 留空时仅上传 Actions 构件。
+- `build-payload.yml` 构建 dsh 运行包。启用 `publish` 选项可发布 `runtime-v<dsh版本>-r<修订号>`。同一 dsh 版本修改适配时递增修订号。
+- 全新发布时先发布运行包，再发布 FPK。两个工作流均须手动触发。
 
 ## 文档
 
-- [fpk 打包指南](docs/packaging-fpk.md) — 在线 Actions / 离线脚本双路径、版本号策略、升级 SOP
+- [fpk 打包指南](docs/packaging-fpk.md) — 控制台与运行包的构建、升级和迁移
 - [同步上游后检查清单](docs/upstream-sync-checklist.md) — 每次同步上游 / 重装后验证本地补丁是否还在
-- [访问与网关](docs/dsh-access-and-gateway.md) — 访问入口、统一网关 `/app/dsh` 不可行的调查
+- [访问与网关](docs/dsh-access-and-gateway.md) — 统一网关与网页入口
 - [回环限制详解](docs/dsh-loopback-restriction.md) — 信任围栏 / trusted-host / settings host-mode
-- [dsh Node.js 自托管](docs/dsh-nodejs.md) — node / npm 基础接入
+- [fnOS Node.js 26](docs/dsh-nodejs.md) — node / npm 基础接入
 - [dsh Agent 命令兼容矩阵](docs/dsh-nodejs-commands.md) — node / npm / npx / pnpm / yarn / bun / corepack 完整命令与数据区配置
 - [语音输入插件兼容指南](docs/dsh-voice-input.md) — 官方 SenseVoice 语音输入安装、模型代理 / 离线部署、麦克风安全上下文与局域网方案
 - [账号登录指南](docs/dsh-account-login.md) — 左下角「登录」在 NAS 地址下失败的原因（上游仅接受 localhost 回调）与 SSH 隧道 / API Key 两种解法
@@ -360,12 +157,7 @@ bash scripts/build-x86-offline.sh                                  # x86：url +
 - 账号登录（dsh 界面左下角「登录」）在 `http://NAS_IP:28000` / 网关 / FN Connect 地址下**必然失败**（提示「登录失败 · 操作未完成，请重试」）——上游 OAuth 仅接受浏览器地址为 `http://localhost:<端口>` 的回调，且 DeepSeek 平台侧同样只收回环 redirect_uri（实测非回环返回 50005），补丁无法绕过。用 SSH 隧道登录一次即可（凭据存 NAS，之后所有设备共用），步骤见 [账号登录指南](docs/dsh-account-login.md)；无 SSH 条件可改用「添加 API Key」
 - 上游仍是开发者预览版（`-rc`），本地补丁依赖上游代码的特定写法，上游改动后可能失效，需按检查清单核对
 - `v0.1.7-rc.2` 及更早的 fpk 中，Web 侧边栏终端可能因服务账号登录 shell 为 `nologin` 而打开即退出（提示 `This account is currently not available.`）；0.2.0-rc.2 起安装脚本自动修正，老版本可手动执行 `sudo usermod -s /bin/bash dsh`
-- 桌面打开出现 `dsh web authentication required` 401（启动补丁在个别环境没打上）时，SSH 到 NAS 执行热修脚本后在应用中心重启 dsh：
-  ```bash
-  curl -sL https://raw.githubusercontent.com/FateLightX/deepseek-harness-fnos/main/scripts/fix-browser-auth-401.sh | sudo bash
-  ```
-- 面板「安装更新」需要一次性 sudo 授权；一键下载固定取 iframe 变体
-- 离线包缺失而回退在线安装时会优先使用包内 Node.js；如 node-pty 等原生模块需要重编译，还需 `sudo apt install -y build-essential`
+- 更新包的获取和解压失败会在控制台显示具体原因。可配置应用出站代理后重试。
 
 ## 贡献者致谢
 

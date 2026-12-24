@@ -13,7 +13,7 @@
 
 本应用把它做成了飞牛 fnOS 应用：
 
-- ✅ **离线打包**：整个 DeepSeek Harness 已内置在安装包里，NAS 安装**免联网**、免配置
+- ✅ **在线更新**：安装轻量 FPK 后，在桌面控制台下载 dsh 运行包
 - ✅ **局域网直连**：装完直接用手机/电脑浏览器访问 `http://<NAS_IP>:28000`
 - ✅ **桌面图标**：fnOS 桌面上直接点开即可用
 - ✅ **自带网络代理**：访问 GitHub 等超时时，可在安装向导/应用设置里填代理（IP + 端口）解决
@@ -27,4 +27,4 @@
 2. 安装向导填 **DeepSeek API Key**（`sk-` 开头，可从 [platform.deepseek.com](https://platform.deepseek.com) 获取；**可留空**，之后在应用内配置）
 3. 装完在桌面上点开 DSH 图标，或手机/电脑浏览器访问 `http://<NAS_IP>:28000`
 
-> 依赖：dsh fpk 内置 **Node.js 26.15.0** 与 libatomic；应用中心只需自动处理 `bunjs`，无需安装 `nodejs_v24`。
+> 依赖：fnOS `nodejs_v26` 和 `bunjs`。

@@ -3,28 +3,9 @@
 # fnOS 生命周期: install 由 install_callback 处理; 本脚本处理 start/stop/status/restart
 set -uo pipefail
 
-APP_NAME="${TRIM_APPNAME:-dsh}"
-APP_DIR="${TRIM_APPDEST:-/var/apps/${APP_NAME}}"
-# 数据目录: 优先 TRIM_PKGVAR (fnOS 注入). 兜底: 从 fnOS home 软链 (/volX/@apphome/<app>) 推导卷,
-# 或从 APP_DIR 推导; 不写死具体卷. (某些 fnOS 部署 APP_DIR=/var/apps/<app> 且无 TRIM_PKGVAR)
-APP_VOL=""
-if [ -n "${TRIM_PKGVAR:-}" ]; then
-    DATA_DIR="${TRIM_PKGVAR}"
-else
-    if [ -L "${APP_DIR}/home" ]; then
-        APP_HOME="$(readlink -f "${APP_DIR}/home")"
-        APP_VOL="$(printf '%s' "${APP_HOME}" | sed -n 's#^\(/vol[^/]*\)/.*#\1#p')"
-    fi
-    if [ -z "${APP_VOL}" ]; then
-        APP_VOL="$(printf '%s' "${APP_DIR}" | sed -n 's#^\(/vol[^/]*\)/.*#\1#p')"
-    fi
-    if [ -n "${APP_VOL}" ]; then
-        DATA_DIR="${APP_VOL}/@appdata/${APP_NAME}"
-    else
-        DATA_DIR="${APP_DIR}/var"
-    fi
-fi
-
+CMD_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$CMD_DIR/runtime_env.sh" || exit 1
+APP_VOL="$(printf '%s' "$DATA_DIR" | sed -n 's#^\(/vol[^/]*\)/.*#\1#p')"
 
 # ── 数据落点: 工作空间/会话放 @appshare, 凭据留 @appdata (issue #2 收敛方案) ──
 # 为什么拆开:
@@ -88,35 +69,9 @@ LOG="${DATA_DIR}/app.log"
 SOCK_PATH="${TRIM_APPDEST_SOCK:-/var/apps/${APP_NAME}/target/app.sock}"
 # 确保 socket 目录存在 (target 软链指向 @appcenter, 属主为 dsh 用户可写)
 mkdir -p "$(dirname "${SOCK_PATH}")" 2>/dev/null || true
-# 用 cmd/main 自身所在目录定位 proxy.py (同一目录), 兼容 fnOS 各种 TRIM_APPDEST
-CMD_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROXY_SRC="${CMD_DIR}/proxy.py"
-
-# dsh 可执行 + npm 路径
-DSH_BIN="$(command -v dsh 2>/dev/null || true)"
-NPM=/usr/bin/npm
-# 上游 0.3 要求 Node.js ^24.22.3 或 >=26.13.1；本包统一使用内置 Node.js 26.15.0。
-BUNDLED_NODE=""
-for cand in "${APP_DIR}/target/server/runtime/bin/node" "${APP_DIR}/server/runtime/bin/node"; do
-    [ -x "$cand" ] && BUNDLED_NODE="$cand" && break
-done
-[ -n "${BUNDLED_NODE}" ] && NPM="$(dirname "${BUNDLED_NODE}")/npm"
-if [ -n "${BUNDLED_NODE}" ]; then
-    BUNDLED_LIB="$(dirname "${BUNDLED_NODE}")/../lib"
-    export LD_LIBRARY_PATH="${BUNDLED_LIB}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
-fi
-NODE_BIN=""
-for cand in "${BUNDLED_NODE}" /usr/bin/node; do
-    [ -x "$cand" ] && NODE_BIN="$cand" && break
-done
-# 离线 dsh 包 (随 fpk 打包在 app/server, 安装后解压在 ${TRIM_APPDEST}/server)
-DSH_JS=""
-for cand in "${APP_DIR}/target/server/node_modules/@deepseek-ai/dsh/lib/bin.js" \
-            "${APP_DIR}/server/node_modules/@deepseek-ai/dsh/lib/bin.js" \
-            "${APP_DIR}/node_modules/@deepseek-ai/dsh/lib/bin.js" \
-            /usr/local/lib/node_modules/@deepseek-ai/dsh/lib/bin.js; do
-    [ -f "$cand" ] && DSH_JS="$cand" && break
-done
+PROXY_SRC="$CMD_DIR/proxy.py"
+DSH_SERVER_DIR="$DATA_DIR/releases/current/server"
+DSH_JS="$DSH_SERVER_DIR/node_modules/@deepseek-ai/dsh/lib/bin.js"
 
 log() { echo "[$(date '+%F %T')] $*" >> "${LOG}"; }
 
@@ -131,6 +86,10 @@ port_busy() {
         awk -v h=":${hex}" '$4=="0A" && $2 ~ (h "$") {f=1} END{exit !f}' /proc/net/tcp 2>/dev/null && return 0
         [ -r /proc/net/tcp6 ] && awk -v h=":${hex}" '$4=="0A" && $2 ~ (h "$") {f=1} END{exit !f}' /proc/net/tcp6 2>/dev/null && return 0
         return 1
+    fi
+    if command -v nc >/dev/null 2>&1; then
+        nc -z 127.0.0.1 "$p" 2>/dev/null
+        return $?
     fi
     if command -v fuser >/dev/null 2>&1; then
         fuser "${p}/tcp" >/dev/null 2>&1 && return 0 || return 1
@@ -198,50 +157,43 @@ migrate_dsh_home() {
     return 0
 }
 
-# 寻找 dsh 可执行; 无 bin 链接时用 node 直接运行 dsh 的 bin.js (优先离线包)
-find_dsh_bin() {
-    local cand
-    # 始终优先运行 fpk 内置的精确版本，避免 PATH 上旧版全局 dsh 抢先。
-    if [ -x "${NODE_BIN}" ] && [ -n "${DSH_JS}" ] && [ -f "${DSH_JS}" ]; then
-        DSH_BIN="${NODE_BIN}"
-        DSH_ARGS="${DSH_JS}"
-        return 0
+# PID 文件可能来自上一次开机。只操作当前应用的进程。
+managed_pid() {
+    local pid
+    pid="$(cat "$1" 2>/dev/null)" || return 1
+    [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
+    kill -0 "$pid" 2>/dev/null || return 1
+    if [ -r "/proc/$pid/cmdline" ]; then
+        grep -aFq -- "$2" "/proc/$pid/cmdline" || return 1
+    else
+        ps -ww -p "$pid" -o args= | grep -Fq -- "$2" || return 1
     fi
-    for cand in "${DSH_BIN}" /usr/local/bin/dsh /usr/bin/dsh; do
-        if [ -x "${cand}" ]; then
-            DSH_BIN="${cand}"
-            return 0
-        fi
-    done
-    # 兜底: 用 node 运行离线/全局 dsh 的 bin.js
-    if [ -x "${NODE_BIN}" ] && [ -n "${DSH_JS}" ] && [ -f "${DSH_JS}" ]; then
-        DSH_BIN="${NODE_BIN}"
-        DSH_ARGS="${DSH_JS}"
-        return 0
-    fi
-    return 1
+    printf '%s' "$pid"
 }
 
-# 启动 dsh web (绑 0.0.0.0:DSH_PORT, 经 patch 覆盖 host 绕过 CLI 0.0.0.0 校验)
+stop_managed() {
+    local pid i
+    if pid="$(managed_pid "$1" "$2")"; then
+        kill -TERM "$pid" 2>/dev/null || true
+        for ((i=0; i<50; i++)); do
+            managed_pid "$1" "$2" >/dev/null || break
+            sleep 0.2
+        done
+        if [ "$(managed_pid "$1" "$2")" = "$pid" ]; then
+            kill -KILL "$pid" 2>/dev/null || true
+        fi
+    fi
+    unlink "$1" 2>/dev/null || true
+}
+
 start_dsh() {
-    [ -x "${DSH_BIN}" ] || { log "dsh not found (${DSH_BIN})"; return 1; }
-    if [ -f "${DSH_PID}" ] && kill -0 "$(cat "${DSH_PID}")" 2>/dev/null; then
+    [ -s "$DSH_JS" ] || { log "dsh 运行包尚未安装"; return 1; }
+    if managed_pid "$DSH_PID" '@deepseek-ai/dsh/lib/bin.js' >/dev/null; then
         return 0
     fi
-    # 自愈: 若端口 DSH_PORT 已被残留孤儿进程占用, 尝试清理防 EADDRINUSE
-    local port_pids
-    port_pids="$(fuser "${DSH_PORT}/tcp" 2>/dev/null || true)"
-    if [ -n "${port_pids}" ]; then
-        log "WARN: port ${DSH_PORT} occupied by [${port_pids}], terminating stale process..."
-        # 先 TERM 给优雅退出机会, 轮询释放; 仍占用再 KILL, 避免刚 -9 完立刻 bind 撞 EADDRINUSE
-        fuser -k -TERM "${DSH_PORT}/tcp" 2>/dev/null || true
-        local pw=0
-        while port_busy "${DSH_PORT}" && [ "${pw}" -lt 6 ]; do sleep 0.5; pw=$((pw + 1)); done
-        if port_busy "${DSH_PORT}"; then
-            log "WARN: port ${DSH_PORT} still busy after TERM, force killing"
-            fuser -k -9 "${DSH_PORT}/tcp" 2>/dev/null || true
-            sleep 1
-        fi
+    if port_busy "$DSH_PORT"; then
+        log "dsh 端口 $DSH_PORT 已被占用"
+        return 1
     fi
     # 数据落点切换 (issue #2): 工作空间/会话迁到 @appshare, 凭据留 @appdata.
     # 失败时 HOME_DIR 回退 DSH_HOME → 行为与旧版完全一致 (不清数据、不影响启动).
@@ -282,9 +234,6 @@ start_dsh() {
         export HOME="${HOME_DIR}"
     fi
     mkdir -p "${HOME}" 2>/dev/null
-    if [ -n "${TRIM_PKGVAR:-}" ]; then
-        mkdir -p "/home/${APP_NAME}" 2>/dev/null || true
-    fi
     # 网络代理 (issue #14): 存在 proxy.conf 时以文件为权威事实源, 不被常驻父进程旧环境覆盖.
     # (proxy.conf 始终在 @appdata 数据区, 不随工作空间迁移 — 属凭据类配置)
     # proxy.conf 内容示例:  PROXY=http://127.0.0.1:7890   (HTTP_PROXY/HTTPS_PROXY 都指向它)
@@ -468,143 +417,82 @@ PATCHEOF
     [ "${#TRUSTED_HOSTS[@]}" -eq 0 ] && TRUSTED_HOSTS=("127.0.0.1")
     local -a TRUSTED_HOST_ARGS=(--trusted-host "${TRUSTED_HOSTS[@]}")
     local TRUSTED_HOST_VALUES="${TRUSTED_HOSTS[*]}"
-    COREPACK_SYNC="${CMD_DIR}/sync_corepack_runtime.sh"
-    if [ -f "${COREPACK_SYNC}" ]; then
-        if corepack_out="$(bash "${COREPACK_SYNC}" "${APP_DIR}" 2>&1)"; then
-            log "${corepack_out}"
-        else
-            log "WARN: corepack runtime sync failed: ${corepack_out:-no output}"
-        fi
+    # 使用系统 npm、npx 和运行包中的 Corepack。
+    local shims="$DSH_SERVER_DIR/node_modules/corepack/shims"
+    if [ -d "$shims" ]; then
+        export PATH="$NODE_BIN_DIR:$shims:$PATH"
+        export COREPACK_HOME="$HOME_DIR/.corepack"
+        export COREPACK_DEFAULT_TO_LATEST=0
+        export COREPACK_ENABLE_DOWNLOAD_PROMPT=0
     fi
-    # 0.3 起上游把浏览器鉴权拆成 Connection Authentication Provider；统一脚本同时适配
-    # 新 Provider、旧版 isAuthenticated、附件持久化和 webserver wildcard 校验。
-    # 版本哨兵优化: 记录补丁脚本与目标文件的 mtime+size, 未变化时跳过 Node 冷启动 (升级/热更新自动失效).
-    COMPAT_SCRIPT="${CMD_DIR}/patch_runtime_compat.js"
-    if [ -f "${COMPAT_SCRIPT}" ] && [ -x "${NODE_BIN}" ]; then
-        local compat_sig_file="${DATA_DIR}/.runtime-compat.sig"
-        local compat_nm="" compat_cur_sig="" compat_old_sig=""
-        for cand in "${APP_DIR}/target/server/node_modules/@deepseek-ai" \
-                    "${APP_DIR}/server/node_modules/@deepseek-ai"; do
-            [ -d "${cand}" ] && compat_nm="${cand}" && break
-        done
-        if [ -n "${compat_nm}" ]; then
-            compat_cur_sig="$(stat -c '%n:%Y:%s' \
-                "${COMPAT_SCRIPT}" \
-                "${compat_nm}/dsh-host-authentication-token/lib/index.js" \
-                "${compat_nm}/dsh-client-connection/lib/index.js" \
-                "${compat_nm}/dsh-attachment-local/lib/index.js" \
-                "${compat_nm}/dsh-host-webserver/lib/index.js" 2>/dev/null | tr '\n' '|')"
-            [ -f "${compat_sig_file}" ] && compat_old_sig="$(cat "${compat_sig_file}" 2>/dev/null || true)"
+    # npm 全局 prefix 指向 HOME: 避免读到 /home/<user>/.npmrc 的 prefix 导致
+    # "config prefix cannot be changed from project config" 且全局安装落系统盘.
+    mkdir -p "${HOME_DIR}/.npm-global" 2>/dev/null || true
+    export npm_config_prefix="${HOME_DIR}/.npm-global"
+    export npm_config_cache="${HOME_DIR}/.npm" 2>/dev/null || true
+    log "npm prefix -> ${HOME_DIR}/.npm-global (HOME)"
+    # bun (fnOS 依赖应用 bunjs): 把 bin 加入 PATH, 供 dsh agent 环境调用
+    for cand in /var/apps/bunjs/target/bin "${APP_VOL:-}/@appcenter/bunjs/bin"; do
+        if [ -x "${cand}/bun" ]; then
+            case ":${PATH}:" in
+                *":${cand}:"*) : ;;
+                *) export PATH="$NODE_BIN_DIR:${cand}:${PATH}" ;;
+            esac
+            log "bun available via: ${cand}/bun"
+            break
         fi
-        if [ -n "${compat_cur_sig}" ] && [ "${compat_cur_sig}" = "${compat_old_sig}" ]; then
-            log "runtime-compat patch: cached (sentinel hit, skipped node startup)"
-        else
-            compat_out="$("${NODE_BIN}" "${COMPAT_SCRIPT}" "${APP_DIR}" 2>&1)" || {
-                log "runtime-compat patch FAILED: ${compat_out:-no output}"
-                return 1
-            }
-            log "runtime-compat patch: $(printf '%s' "${compat_out}" | tr '\n' ';')"
-            if [ -n "${compat_nm}" ]; then
-                # 补丁写入后重算签名再落盘, 保证下次启动与落盘文件状态精确一致
-                stat -c '%n:%Y:%s' \
-                    "${COMPAT_SCRIPT}" \
-                    "${compat_nm}/dsh-host-authentication-token/lib/index.js" \
-                    "${compat_nm}/dsh-client-connection/lib/index.js" \
-                    "${compat_nm}/dsh-attachment-local/lib/index.js" \
-                    "${compat_nm}/dsh-host-webserver/lib/index.js" 2>/dev/null | tr '\n' '|' > "${compat_sig_file}" 2>/dev/null || true
-            fi
-        fi
-    else
-        log "runtime-compat patch: script or node missing — 旧版内联补丁已移除, 请重装/热更新 fpk 以恢复 ${COMPAT_SCRIPT}"
-    fi
-
-    # 启动 dsh web: 不带 --host (让 patch 的 0.0.0.0 生效), 显式传 --port + trusted-host
-    # DSH_ARGS 非空时 = 用 node <bin.js> 运行 (无 bin 链接的兜底)
-    # dsh 自托管 node: 内置 runtime 优先；npm/npx/corepack 也由内置运行时提供。
-    if [ -n "${NODE_BIN}" ]; then
-        NODE_BIN_DIR="$(dirname "${NODE_BIN}" 2>/dev/null)"
-        case ":${PATH}:" in
-            *":${NODE_BIN_DIR}:"*) : ;;
-            *) export PATH="${NODE_BIN_DIR}:${PATH}" ;;
-        esac
-        # corepack shims (pnpm/yarn) 加入 PATH: Node 26 不再自带 corepack，由 fpk 内依赖提供,
-        # 供 dsh agent 环境直接调用. shims 位于 <prefix>/lib/node_modules/corepack/shims
-        for cand in \
-            "$(dirname "${NODE_BIN_DIR}")/lib/node_modules/corepack/shims" \
-            "${NODE_BIN_DIR}/lib/node_modules/corepack/shims"; do
-            if [ -d "${cand}" ]; then
-                case ":${PATH}:" in
-                    *":${cand}:"*) : ;;
-                    *) export PATH="${cand}:${PATH}" ;;
-                esac
-                # 固定 pnpm 版本 + 缓存目录放 HOME (避免每次重下, 也避免占用系统盘)
-                export COREPACK_HOME="${HOME_DIR}/.corepack" 2>/dev/null || true
-                export COREPACK_DEFAULT_TO_LATEST=0
-                log "corepack shims: ${cand} (pnpm available, COREPACK_HOME=${HOME_DIR}/.corepack)"
-                break
-            fi
-        done
-        # npm 全局 prefix 指向 HOME: 避免读到 /home/<user>/.npmrc 的 prefix 导致
-        # "config prefix cannot be changed from project config" 且全局安装落系统盘.
-        mkdir -p "${HOME_DIR}/.npm-global" 2>/dev/null || true
-        export npm_config_prefix="${HOME_DIR}/.npm-global"
-        export npm_config_cache="${HOME_DIR}/.npm" 2>/dev/null || true
-        log "npm prefix -> ${HOME_DIR}/.npm-global (HOME)"
-        # bun (fnOS 依赖应用 bunjs): 把 bin 加入 PATH, 供 dsh agent 环境调用
-        for cand in /var/apps/bunjs/target/bin "${APP_VOL:-}/@appcenter/bunjs/bin"; do
-            if [ -x "${cand}/bun" ]; then
-                case ":${PATH}:" in
-                    *":${cand}:"*) : ;;
-                    *) export PATH="${cand}:${PATH}" ;;
-                esac
-                log "bun available via: ${cand}/bun"
-                break
-            fi
-        done
-        local node_ver_file="$(dirname "${NODE_BIN_DIR}")/VERSION"
-        local node_ver=""
-        if [ -r "${node_ver_file}" ]; then
-            node_ver="$(head -n 1 "${node_ver_file}" 2>/dev/null || true)"
-        else
-            node_ver="$("${NODE_BIN}" --version 2>/dev/null || echo unknown)"
-        fi
-        log "dsh self-hosting node via: ${NODE_BIN} (${node_ver:-unknown})"
-    fi
-    # issue #3 备注 (2026-10-01 真机核查, 0.2.0-rc.2): 曾在此尝试放宽
-    # dsh-host-webserver 的「插件 prefix 路由」信任门, 但该文件的 trust 判定
-    # 并不存在 (它只做路由分发, 非回环拒绝发生在 dsh-client-connection 的
-    # requestRejection → 403, 空响应体 400 来自 webserver 对 handler 异常的
-    # 兜底 catch). 无可放宽的门, 补丁已移除; #3 需拿到可复现的插件路由现场
-    # (哪个插件、哪个 URL、回环 vs 非回环的状态码) 再定位.
-    local -a DSH_CMD=("${DSH_BIN}")
-    [ -n "${DSH_ARGS:-}" ] && DSH_CMD+=("${DSH_ARGS}")
-    HOME="${HOME_DIR}" DSH_HOME="${HOME_DIR}" nohup "${DSH_CMD[@]}" web --port "${DSH_PORT}" --no-open "${TRUSTED_HOST_ARGS[@]}" \
+    done
+    log "fnOS Node.js $NODE_BIN, dsh $DSH_JS"
+    HOME="${HOME_DIR}" DSH_HOME="${HOME_DIR}" nohup "$NODE_BIN" "$DSH_JS" web --port "${DSH_PORT}" --no-open "${TRUSTED_HOST_ARGS[@]}" \
         >> "${DSH_LOG}" 2>&1 &
     echo $! > "${DSH_PID}"
     log "dsh web started (pid $(cat "${DSH_PID}")) :0.0.0.0:${DSH_PORT} (patch: host 0.0.0.0) trusted-host:${TRUSTED_HOST_VALUES}"
-    # 落盘带 token 的访问 URL (参考/应急): 启动日志形如
-    #   dsh web: http://127.0.0.1:28000/?token=… (LAN: http://192.168.x.x:28000/?token=…)
-    # 浏览器鉴权已被 fpk patch 关闭(信任围栏兜底), 平时无需此文件; dsh 重启后 token 会变,
-    # 这里始终抓最后一次启动的输出.
-    ( sleep 6
-      URL_LINE="$(grep -o 'dsh web: .*' "${DSH_LOG}" 2>/dev/null | tail -1 || true)"
-      if [ -n "${URL_LINE}" ]; then
-          printf '%s\n' "${URL_LINE#dsh web: }" > "${DATA_DIR}/dsh-web-url.txt"
-          log "web url (token) -> ${DATA_DIR}/dsh-web-url.txt"
-      else
-          log "no launch-token URL in log (browser-auth patch active, expected on later runs)"
-      fi
-    ) &
+}
+
+start_checked() {
+    start_dsh || return 1
+    local i
+    for ((i=0; i<50; i++)); do
+        managed_pid "$DSH_PID" '@deepseek-ai/dsh/lib/bin.js' >/dev/null || return 1
+        if [ "$(curl --noproxy '*' -s -o /dev/null -w '%{http_code}' --max-time 1 "http://127.0.0.1:$DSH_PORT/")" = 200 ]; then
+            managed_pid "$DSH_PID" '@deepseek-ai/dsh/lib/bin.js' >/dev/null && return 0
+        fi
+        sleep 0.3
+    done
+    log 'dsh 启动超时，详见 dsh.log'
+    return 1
 }
 
 # 启动统一网关代理 (Unix socket → 127.0.0.1:DSH_PORT)
+# 仅在套接字接受请求、控制台返回首页后才报告启动成功。
+gateway_ready() {
+    [ -S "$SOCK_PATH" ] || return 1
+    python3 - "$SOCK_PATH" <<'PY'
+import http.client
+import socket
+import sys
+
+try:
+    with socket.socket(socket.AF_UNIX) as sock:
+        sock.settimeout(1.5)
+        sock.connect(sys.argv[1])
+        sock.sendall(b'GET /app/dsh/console/ HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n')
+        response = http.client.HTTPResponse(sock)
+        response.begin()
+        if response.status != 200 or b'id="app"' not in response.read(65536):
+            sys.exit(1)
+except (OSError, http.client.HTTPException):
+    sys.exit(1)
+PY
+}
+
 start_proxy() {
     [ -f "${PROXY_SRC}" ] || { log "proxy.py not found (${PROXY_SRC})"; return 0; }
-    if [ -f "${PROXY_PID}" ] && kill -0 "$(cat "${PROXY_PID}")" 2>/dev/null; then
+    if managed_pid "$PROXY_PID" "$PROXY_SRC" >/dev/null; then
         return 0
     fi
     PY="$(command -v python3 || echo /usr/bin/python3)"
-    DSH_PORT="${DSH_PORT}" SOCK_PATH="${SOCK_PATH}" \
+    DASH_PORT="$DASH_PORT" DSH_PORT="${DSH_PORT}" SOCK_PATH="${SOCK_PATH}" \
       nohup "${PY}" "${PROXY_SRC}" >> "${PROXY_LOG}" 2>&1 &
     echo $! > "${PROXY_PID}"
     log "proxy started (pid $(cat "${PROXY_PID}")) ${SOCK_PATH} -> 127.0.0.1:${DSH_PORT}"
@@ -621,19 +509,16 @@ DASH_PID="${DATA_DIR}/dashboard.pid"
 DASH_PORT="${DASH_PORT:-28001}"
 start_dashboard() {
     [ -f "${CMD_DIR}/dashboard.js" ] || { log "dashboard: dashboard.js not found, skip"; return 0; }
-    if [ -f "${DASH_PID}" ] && kill -0 "$(cat "${DASH_PID}")" 2>/dev/null; then
+    if managed_pid "$DASH_PID" "cmd/dashboard.js" >/dev/null; then
         return 0
     fi
     _spawn_dashboard
 }
 _spawn_dashboard() {
-    DASH_NODE="${NODE_BIN}"
-    [ -x "${DASH_NODE}" ] || DASH_NODE="$(command -v node)"
-    [ -x "${DASH_NODE}" ] || { log "dashboard: no node, skip"; return 0; }
     DASH_PORT="${DASH_PORT}" DSH_PORT="${DSH_PORT}" DATA_DIR="${DATA_DIR}" DSH_HOME="${DSH_HOME}" \
       APP_DIR="${APP_DIR}" CMD_MAIN="${CMD_DIR}/main" NODE_BIN="${NODE_BIN}" \
       MANIFEST="$(dirname "${CMD_DIR}")/manifest" \
-      nohup "${DASH_NODE}" "${CMD_DIR}/dashboard.js" >> "${DASH_LOG}" 2>&1 &
+      nohup "$NODE_BIN" "${CMD_DIR}/dashboard.js" >> "${DASH_LOG}" 2>&1 &
     echo $! > "${DASH_PID}"
     log "dashboard started (pid $(cat "${DASH_PID}")) :0.0.0.0:${DASH_PORT}"
 }
@@ -701,72 +586,52 @@ restart_dashboard() {
 }
 
 start() {
-    # 数据区 (凭据/日志/pid) + 工作空间 (若已启用共享目录, 空占位, start_dsh 内迁移)
+    # 先启动网关和控制台，首次安装时 dsh 可以为空。
     mkdir -p "${DATA_DIR}" "${DSH_HOME}"
     [ -n "${WORK_HOME}" ] && mkdir -p "${WORK_HOME}" 2>/dev/null || true
     # 防死锁: 若历史 pid 文件因权限或所有权不可写, 尝试清理
     for pf in "${DSH_PID}" "${PROXY_PID}" "${DASH_PID}"; do
         [ -e "${pf}" ] && [ ! -w "${pf}" ] && rm -f "${pf}" 2>/dev/null || true
     done
-    find_dsh_bin
-    start_dsh || return 1
-    start_proxy
-    start_dashboard
-    # 健康检查: 短步长轮询端口就绪与进程存活 (替代固定 sleep 3 + sleep 2, 提前就绪即立刻返回)
-    local dsh_pid="" hw=0
-    [ -f "${DSH_PID}" ] && dsh_pid="$(cat "${DSH_PID}" 2>/dev/null || true)"
-    while [ "${hw}" -lt 25 ]; do
-        if [ -z "${dsh_pid}" ] || ! kill -0 "${dsh_pid}" 2>/dev/null; then
-            log "dsh failed to start (process exited early, check ${DSH_LOG})"
-            return 1
-        fi
-        if port_busy "${DSH_PORT}"; then
-            log "dsh health OK (listening in ${hw}x0.2s)"
+    if [ -f "$DATA_DIR/releases/.pending.json" ]; then
+        dsh_payload recover >> "$LOG" 2>&1 || return 1
+    fi
+    if [ ! -L "$DATA_DIR/releases/current" ]; then
+        dsh_payload migrate >> "$LOG" 2>&1 || return 1
+    fi
+    start_dashboard || return 1
+    start_proxy || return 1
+    local i
+    for ((i=0; i<40; i++)); do
+        if status >/dev/null && gateway_ready; then
+            if [ -s "$DSH_JS" ]; then
+                start_checked || log 'dsh 启动失败，可从控制台重试或回滚'
+            fi
             return 0
         fi
-        sleep 0.2; hw=$((hw + 1))
+        sleep 0.2
     done
-    # 5s 内进程仍在运行 (如 ARM 设备冷启动较慢): 进程存活即放行, 后台继续监听
-    if [ -n "${dsh_pid}" ] && kill -0 "${dsh_pid}" 2>/dev/null; then
-        log "dsh health OK (pid ${dsh_pid} alive)"
-        return 0
-    else
-        log "dsh failed to start (check ${DSH_LOG})"
-        return 1
-    fi
+    log '控制台或网关启动失败，请检查 dashboard.log 和 proxy.log'
+    stop_managed "$PROXY_PID" "$PROXY_SRC"
+    stop_managed "$DASH_PID" 'cmd/dashboard.js'
+    return 1
+}
+
+stop_dsh() {
+    stop_managed "$DSH_PID" '@deepseek-ai/dsh/lib/bin.js'
+    local i
+    for ((i=0; i<30; i++)); do
+        port_busy "$DSH_PORT" || return 0
+        sleep 0.2
+    done
+    log "端口 $DSH_PORT 仍被占用"
+    return 1
 }
 
 stop() {
-    # 停 proxy 再停 dsh (dashboard 保留: restart 场景下面板自身不被打断)
-    if [ -f "${PROXY_PID}" ]; then
-        kill "$(cat "${PROXY_PID}")" 2>/dev/null
-        rm -f "${PROXY_PID}"
-        log "proxy stopped"
-    fi
-    pkill -u "$(id -u)" -f "${PROXY_SRC}" 2>/dev/null || true
-    # dsh 先 SIGTERM 优雅退出 (让会话/存储状态落盘), 最多等 5s 再 SIGKILL;
-    # 直接 -9 会截断写入, 且不保证端口立即释放.
-    local pid="" i=0
-    [ -f "${DSH_PID}" ] && pid="$(cat "${DSH_PID}" 2>/dev/null)"
-    if [ -n "${pid}" ]; then
-        kill "${pid}" 2>/dev/null
-        while kill -0 "${pid}" 2>/dev/null && [ "${i}" -lt 10 ]; do sleep 0.5; i=$((i + 1)); done
-        kill -9 "${pid}" 2>/dev/null || true
-        rm -f "${DSH_PID}"
-        log "dsh web stopped (${i}x0.5s graceful window)"
-    fi
-    # 兜底释放端口: 先 TERM 再 KILL, 并轮询确认真正释放
-    if port_busy "${DSH_PORT}"; then
-        fuser -k -TERM "${DSH_PORT}/tcp" 2>/dev/null || true
-        i=0
-        while port_busy "${DSH_PORT}" && [ "${i}" -lt 6 ]; do sleep 0.5; i=$((i + 1)); done
-        if port_busy "${DSH_PORT}"; then
-            log "WARN: port ${DSH_PORT} still busy after TERM, force killing"
-            fuser -k -9 "${DSH_PORT}/tcp" 2>/dev/null || true
-            sleep 1
-        fi
-    fi
-    return 0
+    stop_managed "$PROXY_PID" "$PROXY_SRC"
+    stop_managed "$DASH_PID" 'cmd/dashboard.js'
+    stop_dsh
 }
 
 # 校验 tar.gz 归档安全性: 先写入临时列表文件再 grep, 免疫 pipefail 下 grep -q
@@ -892,6 +757,9 @@ hot_apply() {
         return 1
     fi
 
+    if [ ! -L "$DATA_DIR/releases/current" ]; then
+        dsh_payload migrate || return 1
+    fi
     # 3. 停服务: 走应用中心官方生命周期 (fnOS 依据自身记录显示 启用/停用 按钮,
     #    内部 stop 会让应用中心状态与实际进程脱节 → 热安装后按钮停在"启用").
     #    hot-apply 经 sudo 以 root 运行, 直接调用 appcenter-cli; 失败回退内部 stop.
@@ -935,7 +803,7 @@ hot_apply() {
         # 归位后按权限位再校验一次: 任意文件对服务账号不可读即视为安装异常
         if [ "$(id -u)" -eq 0 ] && id dsh >/dev/null 2>&1; then
             local unreadable
-            unreadable=$(sudo -u dsh test -r "${target_dir}/server/node_modules/@deepseek-ai/dsh/lib/bin.js" 2>&1; echo $?)
+            unreadable=$(sudo -u dsh test -r "$DSH_JS" 2>&1; echo $?)
             if [ "${unreadable}" != "0" ]; then
                 log "hot-apply: WARN 覆盖后属主/权限异常 (dsh 无法读取 bin.js), 继续尝试启动"
             fi
@@ -993,7 +861,7 @@ hot_apply() {
             # 应用中心 start 为异步分发, 轮询等待服务真正起来
             local w=0
             while [ "${w}" -lt 20 ]; do
-                if [ -f "${DSH_PID}" ] && kill -0 "$(cat "${DSH_PID}" 2>/dev/null)" 2>/dev/null; then
+                if status >/dev/null; then
                     return 0
                 fi
                 sleep 1; w=$((w + 1))
@@ -1048,22 +916,30 @@ hot_apply() {
 }
 
 status() {
-    if [ -f "${DSH_PID}" ] && kill -0 "$(cat "${DSH_PID}")" 2>/dev/null; then
-        echo "dsh web: running (pid $(cat "${DSH_PID}"))"
+    if managed_pid "$DASH_PID" 'cmd/dashboard.js' >/dev/null && managed_pid "$PROXY_PID" "$PROXY_SRC" >/dev/null && [ -S "$SOCK_PATH" ]; then
+        echo "dsh console: running"
         return 0
-    else
-        echo "dsh web: stopped"
-        return 1
     fi
+    echo "dsh console: stopped"
+    return 3
 }
+
+case "${1:-}" in
+    start|restart|start-dsh|rollback|start-dashboard|restart-dashboard|hot-apply)
+        dsh_setup_node || exit 1 ;;
+esac
 
 case "${1:-}" in
     start) start ;;
     stop) stop ;;
     status) status ;;
-    restart) stop; start ;;
+    restart) stop && start ;;
+    start-dsh) start_checked ;;
+    stop-dsh) stop_dsh ;;
+    rollback) dsh_payload rollback ;;
+    stop-dashboard) stop_managed "$DASH_PID" 'cmd/dashboard.js' ;;
     start-dashboard) start_dashboard ;;
     restart-dashboard) restart_dashboard ;;
     hot-apply) shift; hot_apply "$@" ;;
-    *) echo "usage: $0 {start|stop|status|restart|start-dashboard|restart-dashboard|hot-apply <fpk>}"; exit 1 ;;
+    *) echo "usage: $0 {start|stop|status|restart|start-dsh|stop-dsh|rollback|start-dashboard|stop-dashboard|restart-dashboard|hot-apply <fpk>}"; exit 1 ;;
 esac

@@ -3,3 +3,9 @@ __pycache__/
 app/server/node_modules/
 app/server/runtime/
 .v2c/
+app/ui/console/
+design-preview/node_modules/
+design-preview/dist/
+.DS_Store
+/dist-fpk/
+/dist-payload/

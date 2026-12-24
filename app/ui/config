@@ -9,7 +9,7 @@
       "protocol": "http",
       "gatewaySocket": "app.sock",
       "gatewayPrefix": "/app/dsh",
-      "url": "/app/dsh/",
+      "url": "/app/dsh/console/",
       "allUsers": true
     }
   }
