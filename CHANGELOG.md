@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 1.0.2
+
+- 系统依赖卡片移除 `nodejs_v26`、`bunjs` 来源文字，并为 Node.js、npm、Bun 添加图标。
+- 重新发布当前控制台、私有 Unix socket、运行包自动构建工作流和已清理的 1.0.x 升级路径。
+
 ## 1.0.1
 
 - 仅提供 x86 iframe 主包。fnOS 桌面打开亮色控制台，浏览器通过同一个 `/app/dsh` 入口使用 dsh。
