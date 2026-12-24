@@ -23,10 +23,11 @@
   const system = $derived(status?.system);
   const progress = $derived(job.total ? Math.min(100, Math.round(job.received * 100 / job.total)) : 0);
   const dependencies = $derived([
-    ['Node.js', 'nodejs_v26', system?.nodeVersion], ['npm', 'nodejs_v26', system?.npmVersion],
-    ['Bun', 'bunjs', system?.bunVersion],
+    { kind: 'node', name: 'Node.js', version: system?.nodeVersion },
+    { kind: 'npm', name: 'npm', version: system?.npmVersion },
+    { kind: 'bun', name: 'Bun', version: system?.bunVersion },
   ]);
-  const ready = $derived(dependencies.every(item => item[2]));
+  const ready = $derived(dependencies.every(item => item.version));
 
   function size(bytes) {
     if (!Number.isFinite(bytes)) return '—';
@@ -121,6 +122,27 @@
   });
 </script>
 
+{#snippet dependencyIcon(kind)}
+  {#if kind === 'node'}
+    <svg class="dep-icon" viewBox="0 0 32 32" aria-hidden="true">
+      <path fill="#5FA04E" d="M16 2.5 27.7 9.25v13.5L16 29.5 4.3 22.75V9.25Z"/>
+      <text x="16" y="20.5" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="11.5" font-weight="700" fill="#fff">JS</text>
+    </svg>
+  {:else if kind === 'npm'}
+    <svg class="dep-icon" viewBox="0 0 32 32" aria-hidden="true">
+      <rect x="3" y="5" width="26" height="22" rx="3" fill="#CB3837"/>
+      <text x="16" y="21" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-size="10.5" font-weight="700" fill="#fff">npm</text>
+    </svg>
+  {:else}
+    <svg class="dep-icon" viewBox="0 0 32 32" aria-hidden="true">
+      <circle cx="16" cy="16" r="13" fill="#FBF0DF" stroke="#F6DEB5" stroke-width="1.5"/>
+      <ellipse cx="11.5" cy="14" rx="1.5" ry="2.1" fill="#4A3420"/>
+      <ellipse cx="20.5" cy="14" rx="1.5" ry="2.1" fill="#4A3420"/>
+      <path d="M12 20c2.4 2 5.6 2 8 0" stroke="#4A3420" stroke-width="1.6" fill="none" stroke-linecap="round"/>
+    </svg>
+  {/if}
+{/snippet}
+
 <main class="mx-auto max-w-[1080px] px-4 pb-8 sm:px-7">
   <header class="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 py-5">
     <div class="flex items-center gap-3">
@@ -204,10 +226,15 @@
         <span class={ready ? 'good' : 'warn'}>{system ? (ready ? '已就绪' : '缺少依赖') : '等待检测'}</span>
       </div>
       <div class="mt-4 grid gap-3 sm:grid-cols-3">
-        {#each dependencies as [name, source, version]}
+        {#each dependencies as dependency}
           <div class="row rounded-lg bg-slate-50 p-3">
-            <div><strong>{name}</strong><p class="muted">{source}</p></div>
-            <span class={version ? 'good' : 'warn'}>{version ? 'v' + version : system ? '不可用' : '—'}</span>
+            <div class="dep-name">
+              {@render dependencyIcon(dependency.kind)}
+              <strong>{dependency.name}</strong>
+            </div>
+            <span class={dependency.version ? 'good' : 'warn'}>
+              {dependency.version ? 'v' + dependency.version : system ? '不可用' : '—'}
+            </span>
           </div>
         {/each}
       </div>

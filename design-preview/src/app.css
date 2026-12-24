@@ -23,6 +23,8 @@ dt, .muted, .update p { font-size: 13px; color: #57667c; }
 dd { margin-top: 5px; font-weight: 600; overflow-wrap: anywhere; }
 .good, .update .good { color: #08754d; }
 .warn, .update .warn { color: #9a4c0b; }
+.dep-name { display: flex; align-items: center; gap: 10px; }
+.dep-icon { width: 26px; height: 26px; flex: 0 0 26px; display: block; }
 
 button, .primary {
   display: inline-flex;
