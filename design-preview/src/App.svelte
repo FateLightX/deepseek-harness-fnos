@@ -209,13 +209,13 @@
           <div>
             <div class="cleanup-title">确认清理旧运行包？</div>
             <p class="cleanup-desc">
-              将删除 {cleanup.count} 个旧版本，释放约 {size(cleanup.bytes)}。当前版本和上一版本会保留，清理后仍可回滚到上一版本。
+              将删除 {cleanup.count} 个旧版本，释放约 {size(cleanup.bytes)}。当前版本会保留，清理后将无法回滚到旧版本。
             </p>
           </div>
         </div>
         <div class="cleanup-facts">
           <div><span>将删除</span><strong>{cleanup.count} 个旧运行包</strong></div>
-          <div><span>保留</span><strong>当前版本 + 上一版本</strong></div>
+          <div><span>保留</span><strong>当前版本</strong></div>
         </div>
         <div class="cleanup-actions">
           <button class="outline-btn" disabled={sending} onclick={() => (cleanupConfirm = false)}>取消</button>
@@ -227,7 +227,7 @@
         <div class="icon-badge">{@render trashIcon()}</div>
         <div class="cleanup-content">
           <div class="cleanup-title">清理旧版本</div>
-          <div class="cleanup-desc">保留当前和上一版本 · {cleanup.count} 个旧版本 · 可释放 {size(cleanup.bytes)}</div>
+          <div class="cleanup-desc">保留当前版本 · {cleanup.count} 个旧版本 · 可释放 {size(cleanup.bytes)}</div>
         </div>
         <button class="outline-btn small" disabled={busy} onclick={() => (cleanupConfirm = true)}>清理</button>
       </div>

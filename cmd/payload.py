@@ -286,7 +286,7 @@ class Releases:
             os.replace(dest, path)
 
     def cleanup_candidates(self):
-        keep = {name for name in (self.target('current'), self.target('previous')) if name}
+        keep = {name for name in (self.target('current'),) if name}
         candidates = []
         for entry in self.root.iterdir():
             if entry.is_symlink() or not entry.is_dir():
@@ -328,6 +328,9 @@ class Releases:
             shutil.rmtree(directory)
             removed.append(directory.name)
             freed += size
+        previous = self.root / 'previous'
+        if previous.is_symlink():
+            previous.unlink(missing_ok=True)
         return {
             'ok': True,
             'count': len(removed),
