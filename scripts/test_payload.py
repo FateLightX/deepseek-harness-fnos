@@ -187,6 +187,27 @@ class Install(unittest.TestCase):
         self.assertGreater(payload.version_key('0.3.0', 1), payload.version_key('0.3.0-rc.10', 1))
         self.assertGreater(payload.version_key('0.3.0-rc.10', 1), payload.version_key('0.3.0-rc.9', 2))
 
+    def test_cleanup_keeps_current_and_previous(self):
+        self.prepare_current()
+        previous = self.releases.root / '0.3.0-rc.3'
+        fixture(previous / 'server', '0.3.0-rc.3')
+        (previous / 'payload.json').write_text(
+            json.dumps(payload.metadata(previous / 'server', 0))
+        )
+        self.releases.point('previous', previous.name)
+        for version in ('0.3.0-rc.1', '0.3.0-rc.2'):
+            fixture(self.releases.root / version / 'server', version)
+        info = self.releases.cleanup_info()
+        self.assertEqual(info['count'], 2)
+        self.assertGreater(info['bytes'], 0)
+        result = self.releases.cleanup()
+        self.assertEqual(result['count'], 2)
+        self.assertEqual(result['removed'], ['0.3.0-rc.1', '0.3.0-rc.2'])
+        self.assertEqual(self.releases.target('current'), self.old)
+        self.assertEqual(self.releases.target('previous'), previous.name)
+        self.assertFalse((self.releases.root / '0.3.0-rc.1').exists())
+        self.assertFalse((self.releases.root / '0.3.0-rc.2').exists())
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

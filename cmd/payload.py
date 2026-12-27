@@ -285,6 +285,57 @@ class Releases:
             dest.symlink_to(name)
             os.replace(dest, path)
 
+    def cleanup_candidates(self):
+        keep = {name for name in (self.target('current'), self.target('previous')) if name}
+        candidates = []
+        for entry in self.root.iterdir():
+            if entry.is_symlink() or not entry.is_dir():
+                continue
+            if entry.name in keep:
+                continue
+            if re.fullmatch(r'\d+\.\d+\.\d+(?:-rc\.\d+)?(?:-r[1-9]\d*)?', entry.name):
+                candidates.append(entry)
+        return sorted(candidates), keep
+
+    @staticmethod
+    def tree_size(directory):
+        total = 0
+        for root, _, files in os.walk(directory, followlinks=False):
+            root_path = Path(root)
+            for name in files:
+                file_path = root_path / name
+                try:
+                    if not file_path.is_symlink():
+                        total += file_path.stat().st_size
+                except OSError:
+                    pass
+        return total
+
+    def cleanup_info(self):
+        candidates, _ = self.cleanup_candidates()
+        return {
+            'count': len(candidates),
+            'bytes': sum(self.tree_size(path) for path in candidates),
+            'versions': [path.name for path in candidates],
+        }
+
+    def cleanup(self):
+        candidates, keep = self.cleanup_candidates()
+        removed = []
+        freed = 0
+        for directory in candidates:
+            size = self.tree_size(directory)
+            shutil.rmtree(directory)
+            removed.append(directory.name)
+            freed += size
+        return {
+            'ok': True,
+            'count': len(removed),
+            'bytes': freed,
+            'removed': removed,
+            'kept': sorted(keep),
+        }
+
     def check(self):
         asset = latest_release()
         current = self.target('current')
@@ -393,7 +444,11 @@ class Releases:
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('action', choices=['configure-token', 'check', 'install', 'rollback', 'restart', 'recover', 'pack', 'verify'])
+    parser.add_argument(
+        'action',
+        choices=['configure-token', 'check', 'cleanup', 'cleanup-info', 'install',
+                 'rollback', 'restart', 'recover', 'pack', 'verify'],
+    )
     parser.add_argument('arg', nargs='?')
     args = parser.parse_args()
     if args.action == 'configure-token':
@@ -408,14 +463,23 @@ def main():
         verify(root, info['dsh_version'], info['revision'])
         print(info['dsh_version'])
         return
-    if os.geteuid() == 0 and args.action != 'check':
+    if os.geteuid() == 0 and args.action not in ('check', 'cleanup-info'):
         raise RuntimeError('请使用应用账号执行版本管理')
     releases = Releases(Path(os.environ['TRIM_PKGVAR']))
     if args.action == 'check':
         print(json.dumps(releases.check()))
         return
+    if args.action == 'cleanup-info':
+        print(json.dumps(releases.cleanup_info()))
+        return
     with releases.locked():
-        if args.action == 'recover':
+        if args.action == 'cleanup':
+            if releases.pending.exists():
+                raise RuntimeError('上次切换中断，请先从应用中心重启')
+            emit('cleaning')
+            result = releases.cleanup()
+            emit('done', **result)
+        elif args.action == 'recover':
             if releases.pending.exists():
                 releases.service('stop-dsh')
                 releases.recover()

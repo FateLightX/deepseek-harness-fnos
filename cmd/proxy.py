@@ -291,7 +291,10 @@ class Handler(BaseHTTPRequestHandler):
     def _console(self, path):
         route = path.partition('?')[0]
         reads = {'/', '/api/status', '/api/dsh/update/check', '/api/dsh/update/state'}
-        writes = {'/api/dsh/update', '/api/dsh/rollback', '/api/dsh/update/stop', '/api/dsh/restart'}
+        writes = {
+            '/api/dsh/update', '/api/dsh/cleanup', '/api/dsh/rollback',
+            '/api/dsh/update/stop', '/api/dsh/restart',
+        }
         if self.headers.get('Upgrade'):
             return self.send_error(400)
         headers = {'Host': 'localhost', 'X-DSH-Console': '1', 'Connection': 'close'}

@@ -132,17 +132,19 @@ function checkHealth() {
 
 async function apiStatus() {
   const pid = dshPid();
-  const [uptime, resources, healthy, system] = await Promise.all([
+  const [uptime, resources, healthy, system, cleanup] = await Promise.all([
     pid ? processUptime(pid) : '',
     pid ? sampleTree(Number(pid)) : null,
     pid ? checkHealth() : false,
     dependencies(),
+    cleanupInfo(),
   ]);
   const running = Boolean(pid && pid === dshPid());
   let previous = null;
   try { previous = fs.readlinkSync(path.join(DATA_DIR, 'releases/previous')); } catch {}
   return {
     fpkVersion: manifestField('version'), dshPkgVersion: installedDshVersion(), previous, system,
+    cleanup,
     dsh: {
       running, pid: running ? pid : '', uptime: running ? uptime : '',
       resources: running ? resources : null,
@@ -176,6 +178,16 @@ let payloadJob = null;
 let payloadState = { busy: false, phase: 'idle' };
 let releaseCheck;
 let releaseResult;
+let cleanupCheck;
+
+function cleanupInfo() {
+  if (cleanupCheck && Date.now() < cleanupCheck.expires) return cleanupCheck.result;
+  const result = execFileAsync('python3', [payloadTool, 'cleanup-info'], { env: childEnv(), timeout: 10000 })
+    .then(({ stdout }) => JSON.parse(stdout))
+    .catch(() => ({ count: 0, bytes: 0, versions: [] }));
+  cleanupCheck = { result, expires: Date.now() + 30000 };
+  return result;
+}
 
 async function dshUpdateCheck(force = false) {
   if (releaseCheck) return releaseCheck;
@@ -199,7 +211,10 @@ function runPayload(action, tag) {
   if (tag) args.push(tag);
   const worker = spawn('python3', args, { env: childEnv(), stdio: ['ignore', 'pipe', 'pipe'] });
   payloadJob = worker;
-  payloadState = { busy: true, phase: action === 'install' ? 'checking' : 'restarting' };
+  payloadState = {
+    busy: true,
+    phase: action === 'install' ? 'checking' : action === 'cleanup' ? 'cleaning' : 'restarting',
+  };
   let diagnostic = '';
   const lines = createInterface({ input: worker.stdout });
   lines.on('line', line => {
@@ -218,6 +233,7 @@ function runPayload(action, tag) {
       payloadState = { ...payloadState, busy: false, ok, phase: ok ? 'done' : 'failed', err };
       console.log(new Date().toISOString(), action, ok ? payloadState.version : err);
       releaseResult = null;
+      cleanupCheck = null;
       payloadJob = null;
       resolve(payloadState);
     });
@@ -264,6 +280,7 @@ setInterval(() => { autoUpdateTick().catch(e => console.error(`[${new Date().toI
 
 const actions = new Map([
   ['/api/dsh/update', 'install'],
+  ['/api/dsh/cleanup', 'cleanup'],
   ['/api/dsh/rollback', 'rollback'],
   ['/api/dsh/restart', 'restart'],
 ]);
