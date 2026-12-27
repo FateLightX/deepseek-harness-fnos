@@ -55,7 +55,7 @@
 
 ### DeepSeek API Key
 
-- 安装向导填写，或编辑数据区 `dsh_home/.env`：
+- 安装向导填写，或编辑数据区 `@appdata/dsh/dsh_home/.env`：
   ```
   DEEPSEEK_API_KEY=sk-xxx
   ```
@@ -74,7 +74,7 @@
 
 ### 网络代理（可选）
 
-在安装向导或应用设置页填写代理 IP + 端口，写入 `dsh_home/proxy.conf`：
+在安装向导或应用设置页填写代理 IP + 端口，写入 `@appdata/dsh/dsh_home/proxy.conf`：
 
 ```
 PROXY=http://127.0.0.1:7890
@@ -121,7 +121,7 @@ node -v && npm -v && pnpm --version && yarn --version && bun --version
 - [fpk 打包指南](docs/packaging-fpk.md) — 控制台与运行包的构建、升级和恢复
 - [同步上游后检查清单](docs/upstream-sync-checklist.md) — 每次同步上游 / 重装后验证本地补丁是否还在
 - [访问与网关](docs/dsh-access-and-gateway.md) — 统一网关与网页入口
-- [回环限制详解](docs/dsh-loopback-restriction.md) — 回环监听、网页设置与故障定位
+- [回环监听与网页设置](docs/dsh-loopback-restriction.md) — 回环监听、网页设置与故障定位
 - [fnOS Node.js 26](docs/dsh-nodejs.md) — node / npm 基础接入
 - [dsh Agent 命令兼容矩阵](docs/dsh-nodejs-commands.md) — node / npm / npx / pnpm / yarn / bun / corepack 完整命令与数据区配置
 - [语音输入插件兼容指南](docs/dsh-voice-input.md) — 官方 SenseVoice 语音输入安装、模型代理 / 离线部署、麦克风安全上下文与局域网方案

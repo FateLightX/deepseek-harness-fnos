@@ -2,11 +2,11 @@
 
 ## 版本和产物
 
-主包 `1.0.2` 的应用标识沿用 `dsh`，依赖 `nodejs_v26:bunjs`。工作流默认仅保存 14 天的构件。发布到 GitHub 时使用新的标签，正式 FPK 由 `/releases/latest` 提供，运行包作为独立预发布提供。
+主包 `1.0.3` 的应用标识沿用 `dsh`，依赖 `nodejs_v26:bunjs`。工作流默认仅保存 14 天的构件。发布到 GitHub 时使用新的标签，正式 FPK 由 `/releases/latest` 提供，运行包作为独立预发布提供。
 
 | 工作流 | 来源 | 产物 |
 | --- | --- | --- |
-| `build-fpk.yml` | `VERSION`、`manifest`、`cmd/`、`design-preview/`、桌面配置 | `dsh-1.0.2-iframe-x86.fpk` 和同名 SHA-256 校验文件 |
+| `build-fpk.yml` | `VERSION`、`manifest`、`cmd/`、`design-preview/`、桌面配置 | `dsh-1.0.3-iframe-x86.fpk` 和同名 SHA-256 校验文件 |
 | `build-payload.yml` | `app/server/package.json` 和 `package-lock.json` | `dsh-payload-0.3.0-rc.4-x86.tar.gz` 和同名 `.sha256` |
 
 ## 构建
@@ -18,13 +18,13 @@ bash scripts/build-x86-offline.sh
 REVISION=1 bash scripts/build-payload.sh
 ```
 
-运行包目录包含 `payload.json`、`server/package.json`、`server/package-lock.json` 和 `server/node_modules`。变更上游版本时先同步并提交锁文件。CI 用 `npm ci` 安装依赖，执行兼容处理、裁剪和原生模块加载检查，再解包检查生成的归档。
+运行包目录包含 `payload.json`、`server/package.json`、`server/package-lock.json` 和 `server/node_modules`。自动工作流会更新并提交锁文件；手动适配时也需先同步锁文件。CI 用 `npm ci` 安装依赖，执行兼容处理、裁剪和原生模块加载检查，再解包检查生成的归档。
 
 ## 发布顺序
 
 1. `build-payload.yml` 每日 09:17（北京时间）自动检查上游 npm。预发布阶段默认跟踪 `next`，稳定版跟踪 `latest`；可用仓库变量 `DSH_NPM_TAG` 覆盖。发现新版本时，工作流会更新 `app/server/package.json` 和锁文件、构建并发布 `runtime-v<版本>-r1`。
 2. 手动触发 `build-payload.yml` 可构建当前锁定版本，填写 `revision` 并按需勾选 `publish`；同一 dsh 版本修改适配时使用 `r2` 等更高修订号。
-3. 若需要发布主包，运行 `build-fpk.yml` 并把 `release_tag` 设为 `v1.0.2`。标签须与 `VERSION` 一致。主包仅发布 x86 iframe 版本。
+3. 若需要发布主包，运行 `build-fpk.yml` 并把 `release_tag` 设为 `v1.0.3`。标签须与 `VERSION` 一致。主包仅发布 x86 iframe 版本。
 4. 从 fnOS 桌面打开亮色控制台，点击「检查更新」。控制台根据 dsh 版本及修订号选择同时包含运行包和 SHA-256 的 Release。手动校验可在文件所在目录执行 `sha256sum -c dsh-payload-0.3.0-rc.4-x86.tar.gz.sha256`。
 
 ## 从 1.0.0 升级
