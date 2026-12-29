@@ -16,11 +16,14 @@ import http.client
 import os
 import queue
 import re
+import select
 import selectors
 import signal
 import socket
 import stat
+import threading
 import time
+from contextlib import contextmanager, nullcontext
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 DSH_PORT = int(os.environ.get("DSH_PORT", "28000"))
@@ -201,6 +204,63 @@ def _rebase_origin(url: str, loopback: str) -> str:
     return loopback + (m.group(2) or "")
 
 
+def _single_header(headers, name: str):
+    """读取一个不可重复的平台身份头，拒绝合并值和空值。"""
+    values = headers.get_all(name, [])
+    if len(values) != 1:
+        return None
+    value = str(values[0]).strip()
+    if not value or "," in value:
+        return None
+    return value
+
+
+def _is_platform_admin(headers) -> bool:
+    """只接受 fnOS 统一网关同时转发的完整管理员身份。"""
+    user_id = _single_header(headers, "X-Trim-Userid")
+    username = _single_header(headers, "X-Trim-Username")
+    is_admin = _single_header(headers, "X-Trim-Isadmin")
+    if not user_id or not re.fullmatch(r"[0-9]+", user_id):
+        return False
+    try:
+        if int(user_id) > 2**53 - 1:
+            return False
+    except ValueError:
+        return False
+    return bool(username and is_admin and is_admin.lower() == "true")
+
+
+@contextmanager
+def _watch_sse_client(client, response):
+    """下游断开时唤醒阻塞的 read1。HTTPResponse 的缓冲流一旦超时就无法继续读。"""
+    finished = threading.Event()
+    poller = select.poll()
+    poller.register(client, select.POLLIN)
+
+    def watch():
+        while not finished.wait(0.25):
+            try:
+                if not poller.poll(0) or client.recv(1, socket.MSG_PEEK):
+                    continue
+            except OSError:
+                pass
+            try:
+                upstream.shutdown(socket.SHUT_RD)
+            except OSError:
+                pass  # 上游同时结束
+            return
+
+    # Connection: close 时 HTTPConnection 已放弃 socket，响应仍持有可读描述符。
+    with socket.socket(fileno=os.dup(response.fileno())) as upstream:
+        watcher = threading.Thread(target=watch, daemon=True)
+        watcher.start()
+        try:
+            yield
+        finally:
+            finished.set()
+            watcher.join()
+
+
 def _rewrite_html(data: bytes) -> bytes:
     """重写 HTML body: 把绝对资源路径 (/assets, /plugins, /manifest, /favicon) 加上统一网关前缀."""
     try:
@@ -305,6 +365,16 @@ class Handler(BaseHTTPRequestHandler):
         elif self.command == 'POST' and route in writes:
             if self.headers.get('Sec-Fetch-Site', 'same-origin') != 'same-origin' or self.headers.get('X-DSH-Console') != '1':
                 return self.send_error(403)
+            if not _is_platform_admin(self.headers):
+                error = '{"err":"需要 fnOS 管理员权限"}'.encode('utf-8')
+                self.send_response(403)
+                self.send_header('Content-Type', 'application/json; charset=utf-8')
+                self.send_header('Content-Length', str(len(error)))
+                self.send_header('Cache-Control', 'no-store')
+                self.send_header('Connection', 'close')  # 请求体尚未读取
+                self.end_headers()
+                self.wfile.write(error)
+                return
             if self.headers.get_content_type() != 'application/json':
                 return self.send_error(415)
             length = self.headers.get('Content-Length', '')
@@ -363,7 +433,7 @@ fetch(location.href, {headers: {'X-DSH-View': self === top ? 'web' : 'iframe'}, 
                 self.end_headers()
                 self.wfile.write(data)
                 return
-        return self._web(path)
+        return self._web(path, recover_console=True)
 
     def _proxy(self):
         path = _strip_gateway_prefix(self.path, GATEWAY_PREFIX)
@@ -379,10 +449,11 @@ fetch(location.href, {headers: {'X-DSH-View': self === top ? 'web' : 'iframe'}, 
         except (OSError, http.client.HTTPException):
             self.send_error(502, 'Service unavailable')
 
-    def _web(self, path):
+    def _web(self, path, recover_console=False):
         conn = None
         reusable = False
         backend = BACKEND
+        response_started = False
         try:
             # WebSocket 升级请求走原始 socket 直通: http.client 对 101 的处理
             # 不可靠, 且必须保留 Connection: Upgrade / Upgrade 头才能让 Node 后端
@@ -445,14 +516,20 @@ fetch(location.href, {headers: {'X-DSH-View': self === top ? 'web' : 'iframe'}, 
 
             # 转发状态行 + 响应头
             self.send_response(resp.status)
+            response_started = True
             if is_html:
                 self.send_header('Cache-Control', 'no-store')
+            if is_sse:
+                self.send_header('Cache-Control', 'no-store, no-transform')
+                self.send_header('X-Accel-Buffering', 'no')
             strip_cenc = is_html and cenc == "gzip"
             for k, v in resp.getheaders():
                 lk = k.lower()
                 if lk in ("transfer-encoding", "connection", "content-length"):
                     continue
                 if is_html and lk in ('cache-control', 'etag', 'last-modified'):
+                    continue
+                if is_sse and lk in ('cache-control', 'x-accel-buffering'):
                     continue
                 if strip_cenc and lk == "content-encoding":
                     continue
@@ -480,13 +557,13 @@ fetch(location.href, {headers: {'X-DSH-View': self === top ? 'web' : 'iframe'}, 
                 # 流式响应 (SSE / 未声明长度): 逐块按 chunked 转发, 避免阻塞与 OOM
                 self.send_header("Transfer-Encoding", "chunked")
                 self.end_headers()
-                read_size = 4096 if is_sse else 65536
-                while True:
-                    chunk = resp.read(read_size)
-                    if not chunk:
-                        break
-                    self.wfile.write(f"{len(chunk):x}\r\n".encode("ascii") + chunk + b"\r\n")
-                    self.wfile.flush()
+                with _watch_sse_client(self.connection, resp) if is_sse else nullcontext():
+                    while True:
+                        chunk = resp.read1(4096) if is_sse else resp.read(65536)
+                        if not chunk:
+                            break
+                        self.wfile.write(f"{len(chunk):x}\r\n".encode("ascii") + chunk + b"\r\n")
+                        self.wfile.flush()
                 self.wfile.write(b"0\r\n\r\n")
                 self.wfile.flush()
                 reusable = (not is_sse) and (not resp.will_close)
@@ -503,6 +580,13 @@ fetch(location.href, {headers: {'X-DSH-View': self === top ? 'web' : 'iframe'}, 
                 reusable = not resp.will_close
         except Exception as e:
             reusable = False
+            if response_started:
+                # 状态行已经发给浏览器，不能再追加一个 502。关闭当前响应，
+                # 由 EventSource / fetch 自己按协议重连或报告结束。
+                self.close_connection = True
+                return
+            if recover_console and isinstance(e, (OSError, http.client.HTTPException)):
+                return self._console('/')
             try:
                 self.send_response(502)
                 self.send_header("Content-Type", "text/plain")

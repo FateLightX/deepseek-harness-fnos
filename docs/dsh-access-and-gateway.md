@@ -6,9 +6,12 @@
 | --- | --- |
 | 点击 fnOS 桌面图标 | 亮色 iframe 控制台，提供运行时间、进程树 CPU 和内存、依赖、更新及回滚 |
 | 点击「打开 DeepSeek Harness」或在浏览器访问 `/app/dsh` | dsh 网页 |
+| dsh 已安装但未运行时从浏览器打开应用入口 | 控制台，可启动或回滚运行包 |
 | 尚未安装运行包 | 控制台，点击「安装 dsh」即可开始下载 |
 
 ## 请求转发
+
+控制台的状态查询可以由已登录用户使用。安装、更新、取消下载、回滚、清理和重启要求 fnOS 管理员会话。dsh 停止时，从应用入口打开的顶层页面会回退到同一控制台，便于启动或回滚运行包。
 
 `manifest` 启用 `micro_app`，`app/ui/config` 仅声明 `dsh.Application`。`url` 和 `gatewayPrefix` 均为 `/app/dsh`，fnOS 将请求转发到 `target/app.sock`。
 
