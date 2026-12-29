@@ -13,6 +13,10 @@ on:
         description: '发布独立 runtime Release'
         type: boolean
         default: false
+      force_current:
+        description: '只构建当前锁定版本，不检查上游'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -43,13 +47,19 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           INPUT_REVISION: ${{ inputs.revision }}
           INPUT_PUBLISH: ${{ inputs.publish }}
+          INPUT_FORCE_CURRENT: ${{ inputs.force_current }}
         run: |
           set -euo pipefail
-          python3 scripts/detect_runtime_update.py \
-            --event "$EVENT_NAME" \
-            --revision "${INPUT_REVISION:-1}" \
-            --publish "${INPUT_PUBLISH:-false}" \
+          args=(
+            --event "$EVENT_NAME"
+            --revision "${INPUT_REVISION:-1}"
+            --publish "${INPUT_PUBLISH:-false}"
             --output "$GITHUB_OUTPUT"
+          )
+          if [ "${INPUT_FORCE_CURRENT:-false}" = "true" ]; then
+            args+=(--force-current)
+          fi
+          python3 scripts/detect_runtime_update.py "${args[@]}"
 
   build:
     needs: check

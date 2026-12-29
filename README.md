@@ -116,7 +116,7 @@ node -v && npm -v && pnpm --version && yarn --version && bun --version
 
 - `build-fpk.yml` 仅生成 x86 iframe 主包及其 SHA-256 校验文件。`release_tag` 留空时仅上传 Actions 构件。
 - `build-payload.yml` 每天 09:17（北京时间）检查上游 npm；发现新版本会自动更新 `app/server/package.json` 与锁文件、构建并发布 `runtime-v<版本>-r1`。预发布阶段默认跟踪 `next`，稳定版跟踪 `latest`；可用仓库变量 `DSH_NPM_TAG` 覆盖。
-- 手动触发 `build-payload.yml` 可构建当前锁定版本，填写 `revision` 并按需勾选 `publish`。`build-fpk.yml` 仍需手动触发。
+- 手动触发 `build-payload.yml` 默认也会检查上游并构建最新版本；勾选 `force_current` 可只构建当前锁定版本，填写 `revision` 并按需勾选 `publish`。`build-fpk.yml` 仍需手动触发。
 
 ## 文档
 

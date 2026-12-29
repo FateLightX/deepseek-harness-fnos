@@ -81,6 +81,7 @@ def main():
     parser.add_argument("--event", default="schedule", choices=["schedule", "workflow_dispatch"])
     parser.add_argument("--revision", default="1")
     parser.add_argument("--publish", default="false")
+    parser.add_argument("--force-current", action="store_true")
     parser.add_argument("--output", default="")
     args = parser.parse_args()
 
@@ -88,10 +89,10 @@ def main():
     current_version = package["dependencies"]["@deepseek-ai/dsh"]
     payload.version_key(current_version, 1)
 
-    if args.event == "workflow_dispatch":
+    publish_requested = args.publish.lower() == "true"
+    if args.event == "workflow_dispatch" and args.force_current:
         revision = int(args.revision)
         payload.version_key(current_version, revision)
-        publish = args.publish.lower() == "true"
         write_outputs(
             args.output,
             {
@@ -100,7 +101,7 @@ def main():
                 "revision": revision,
                 "tag": f"runtime-v{current_version}-r{revision}",
                 "auto_update": "false",
-                "publish": str(publish).lower(),
+                "publish": str(publish_requested).lower(),
             },
         )
         return
@@ -143,7 +144,7 @@ def main():
             "revision": revision,
             "tag": f"runtime-v{version}-r{revision}",
             "auto_update": auto_update,
-            "publish": "true",
+            "publish": "true" if args.event == "schedule" else str(publish_requested).lower(),
         },
     )
 

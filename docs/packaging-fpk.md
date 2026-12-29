@@ -23,7 +23,7 @@ REVISION=1 bash scripts/build-payload.sh
 ## 发布顺序
 
 1. `build-payload.yml` 每日 09:17（北京时间）自动检查上游 npm。预发布阶段默认跟踪 `next`，稳定版跟踪 `latest`；可用仓库变量 `DSH_NPM_TAG` 覆盖。发现新版本时，工作流会更新 `app/server/package.json` 和锁文件、构建并发布 `runtime-v<版本>-r1`。
-2. 手动触发 `build-payload.yml` 可构建当前锁定版本，填写 `revision` 并按需勾选 `publish`；同一 dsh 版本修改适配时使用 `r2` 等更高修订号。
+2. 手动触发 `build-payload.yml` 默认也会检查上游并构建最新版本；勾选 `force_current` 可只构建当前锁定版本，填写 `revision` 并按需勾选 `publish`。同一 dsh 版本修改适配时使用 `r2` 等更高修订号。
 3. 若需要发布主包，运行 `build-fpk.yml` 并把 `release_tag` 设为 `v1.0.5`。标签须与 `VERSION` 一致。主包仅发布 x86 iframe 版本。
 4. 从 fnOS 桌面打开亮色控制台，点击「检查更新」。控制台根据 dsh 版本及修订号选择同时包含运行包和 SHA-256 的 Release。手动校验可在文件所在目录执行 `sha256sum -c dsh-payload-0.3.0-rc.4-x86.tar.gz.sha256`。
 

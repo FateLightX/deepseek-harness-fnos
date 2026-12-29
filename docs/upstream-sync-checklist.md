@@ -5,7 +5,7 @@
 ## 运行包
 
 1. 核对 `app/server/package.json` 和 `package-lock.json` 中的 dsh、Corepack 版本。
-2. 每日 `build-payload.yml` 会自动检查 npm 上游并构建、发布新版本；也可在 Linux x86_64 上运行 `bash scripts/build-payload.sh`。预发布阶段默认跟踪 `next`，稳定版跟踪 `latest`，可用 `DSH_NPM_TAG` 覆盖。同一 dsh 版本的适配修复需手动触发并递增 `revision`。
+2. 每日 `build-payload.yml` 会自动检查 npm 上游并构建、发布新版本；手动触发默认同样检查上游，勾选 `force_current` 才只构建当前锁定版本。也可在 Linux x86_64 上运行 `bash scripts/build-payload.sh`。预发布阶段默认跟踪 `next`，稳定版跟踪 `latest`，可用 `DSH_NPM_TAG` 覆盖。同一 dsh 版本的适配修复需手动触发 `force_current` 并递增 `revision`。
 3. 检查运行包包含 `payload.json`、锁文件、Corepack shims、Linux x86_64 原生依赖和 `@deepseek-ai/dsh/lib/bin.js`。运行包不能包含额外的 Node.js runtime。
 4. 发布 `runtime-v<版本>-r<修订号>` 时同时上传归档和 `.sha256` 文件。控制台的「检查更新」应能识别该版本。
 
