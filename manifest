@@ -1,8 +1,8 @@
 appname               = dsh
-version               = 1.0.6
+version               = 1.0.7
 display_name          = DeepSeek Harness
 desc                  = 通过 fnOS 桌面控制台管理 DeepSeek Harness，在浏览器访问 /app/dsh。支持在线安装、更新和回滚 dsh。
-changelog             = 1.0.6: 恢复检测到新版本时的更新按钮，已安装状态保留回滚。
+changelog             = 1.0.7: 修复网关 SSE 转发、停机回退和控制台管理员校验。
 platform              = x86
 source                = thirdparty
 maintainer            = deepseek-ai
