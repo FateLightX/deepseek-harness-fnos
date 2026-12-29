@@ -361,6 +361,10 @@
             <div class="update-actions">
               <button class="primary-btn" disabled={checking || sending} onclick={() => perform('update')}>安装 dsh</button>
             </div>
+          {:else}
+            <div class="update-actions">
+              <button class="primary-btn" disabled={checking || sending} onclick={() => perform('update')}>更新</button>
+            </div>
           {/if}
           {@render cleanupArea()}
         {:else if status?.dshPkgVersion}
