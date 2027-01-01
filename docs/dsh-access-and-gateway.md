@@ -1,6 +1,6 @@
 # 通过 fnOS 统一网关访问 dsh
 
-当前 FPK（1.0.7）中，应用设置仅显示 `/app/dsh`。请先登录 fnOS。
+当前 FPK（1.0.8）中，应用设置仅显示 `/app/dsh`。请先登录 fnOS。
 
 | 打开方式 | 显示内容 |
 | --- | --- |
@@ -19,7 +19,8 @@
 
 - 控制台通过 `@appdata/dsh/console.sock` 提供服务，权限为 `0600`。`_console` 子路径只用于控制台的静态资源和管理 API。
 - dsh 仅监听 `127.0.0.1:28000`。网页代理剥离网关前缀，处理 HTML 资源基址并转发 API、WebSocket 与事件流。
+- 代理连接池仅对 `GET`/`HEAD` 复用回环 Keep-Alive；`POST` 等写请求每次新建连接，避免 dsh 关闭空闲连接后返回 502。
 
 ## 故障定位
 
-若桌面仍加载旧入口，刷新 fnOS 桌面后重新点击应用图标。若控制台显示服务未就绪，检查 `@appdata/dsh/dsh.log` 并在控制台启动或回滚 dsh。若网页资源加载失败，检查 `proxy.log` 以及浏览器请求的路径前缀。详见 [回环监听与网页设置](dsh-loopback-restriction.md)。
+若桌面仍加载旧入口，刷新 fnOS 桌面后重新点击应用图标。若控制台显示服务未就绪，检查 `@appdata/dsh/dsh.log` 并在控制台启动或回滚 dsh。若网页资源加载失败，检查 `proxy.log` 以及浏览器请求的路径前缀。提交消息出现 `HTTP 502 (gateway/internal)` 时，确认 FPK 已升级到 1.0.8；旧版代理会复用 POST 的失效 Keep-Alive 连接。详见 [回环监听与网页设置](dsh-loopback-restriction.md)。

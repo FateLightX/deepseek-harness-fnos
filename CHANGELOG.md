@@ -1,5 +1,10 @@
 # CHANGELOG
 
+## 1.0.8
+
+- 修复 `/api/session/prompt` 等 POST RPC 偶发 HTTP 502：代理连接池仅复用 `GET`/`HEAD`，避免命中 dsh Node 后端已关闭的空闲 Keep-Alive 连接。
+- 补充后端关闭空闲连接后 POST 请求的网关回归测试。
+
 ## 1.0.7
 
 - 修复网关 SSE 首条事件转发、浏览器断开后的上游释放和响应中途错误处理。

@@ -43,7 +43,7 @@ _COMPRESSIBLE_PASSTHROUGH_RE = re.compile(
 
 
 class _ConnPool:
-    """轻量级回环后端 HTTP/1.1 Keep-Alive 连接池 (减少静态资源并发时的 TIME_WAIT 与建连开销)."""
+    """轻量级回环后端 HTTP/1.1 Keep-Alive 连接池 (仅用于 GET/HEAD，减少并发请求的 TIME_WAIT 与建连开销)."""
 
     def __init__(self, maxsize=32, idle_ttl=30.0):
         self._pool = queue.LifoQueue(maxsize=maxsize)
@@ -452,6 +452,7 @@ fetch(location.href, {headers: {'X-DSH-View': self === top ? 'web' : 'iframe'}, 
     def _web(self, path, recover_console=False):
         conn = None
         reusable = False
+        poolable = False
         backend = BACKEND
         response_started = False
         try:
@@ -468,7 +469,7 @@ fetch(location.href, {headers: {'X-DSH-View': self === top ? 'web' : 'iframe'}, 
             length = self.headers.get("Content-Length")
             content_length = int(length) if (not is_chunked_req and length and length.isdigit()) else None
 
-            # 小请求体 (≤64KB) 读入内存以便复用的 keep-alive 连接失效时无痛重试; 大请求体走流式转发
+            # 小请求体 (≤64KB) 读入内存，仅让 GET/HEAD 的失效池连接可无痛重试；写请求不复用连接池
             body = None
             stream_from_client = False
             if is_chunked_req:
@@ -478,6 +479,7 @@ fetch(location.href, {headers: {'X-DSH-View': self === top ? 'web' : 'iframe'}, 
                     body = self._read_exact(content_length)
                 else:
                     stream_from_client = True
+            poolable = self.command in ('GET', 'HEAD') and not stream_from_client
 
             loopback = f"http://127.0.0.1:{backend[1]}"
             fwd_headers = [("Host", f"127.0.0.1:{backend[1]}"), ("Connection", "keep-alive")]
@@ -494,12 +496,12 @@ fetch(location.href, {headers: {'X-DSH-View': self === top ? 'web' : 'iframe'}, 
             if stream_from_client:
                 conn = http.client.HTTPConnection(*backend, timeout=BACKEND_TIMEOUT)
                 resp = self._send_backend_request(conn, path, fwd_headers, None, content_length, True)
-            else:
+            elif poolable:
                 conn, from_pool = _POOL.acquire(backend[0], backend[1], BACKEND_TIMEOUT)
                 try:
                     resp = self._send_backend_request(conn, path, fwd_headers, body, None, False)
                 except (http.client.RemoteDisconnected, BrokenPipeError, ConnectionResetError, http.client.BadStatusLine):
-                    if not from_pool or self.command not in ('GET', 'HEAD'):
+                    if not from_pool:
                         raise
                     try:
                         conn.close()
@@ -507,6 +509,9 @@ fetch(location.href, {headers: {'X-DSH-View': self === top ? 'web' : 'iframe'}, 
                         pass
                     conn = http.client.HTTPConnection(*backend, timeout=BACKEND_TIMEOUT)
                     resp = self._send_backend_request(conn, path, fwd_headers, body, None, False)
+            else:
+                conn = http.client.HTTPConnection(*backend, timeout=BACKEND_TIMEOUT)
+                resp = self._send_backend_request(conn, path, fwd_headers, body, None, False)
 
             ctype = resp.getheader("Content-Type", "").lower()
             cenc = resp.getheader("Content-Encoding", "").lower()
@@ -598,7 +603,7 @@ fetch(location.href, {headers: {'X-DSH-View': self === top ? 'web' : 'iframe'}, 
                 pass
         finally:
             if conn:
-                if reusable:
+                if reusable and poolable:
                     _POOL.release(conn, backend[0], backend[1])
                 else:
                     try:

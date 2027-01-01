@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Gateway regressions for HTML paths, SSE streams, recovery, and admin controls."""
 import http.client
+import http.server
 import importlib.util
 import json
 import os
@@ -204,6 +205,65 @@ def test_stopped_web_recovers_to_console(proxy):
     handler._console.assert_called_once_with('/')
 
 
+def test_post_does_not_reuse_closed_backend_connection(proxy):
+    body = b'{"type":"server-response","rpcId":"r1","result":{"ok":true,"value":{"accepted":true}}}'
+
+    class Backend(http.server.BaseHTTPRequestHandler):
+        protocol_version = 'HTTP/1.1'
+        timeout = 0.15
+
+        def log_message(self, *args):
+            pass
+
+        def _reply(self):
+            length = int(self.headers.get('Content-Length', '0') or 0)
+            if length:
+                self.rfile.read(length)
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            self.wfile.flush()
+
+        do_GET = _reply
+        do_POST = _reply
+
+    server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Backend)
+    server.daemon_threads = True
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    original_backend = proxy.BACKEND
+    original_pool = proxy._POOL
+    try:
+        proxy.BACKEND = ('127.0.0.1', server.server_address[1])
+        proxy._POOL = proxy._ConnPool(maxsize=32, idle_ttl=30.0)
+        get = b'GET /app/dsh/health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n'
+        with gateway_request(proxy, get) as browser, http.client.HTTPResponse(browser) as response:
+            response.begin()
+            assert response.status == 200
+            assert response.read() == body
+        time.sleep(0.3)
+        payload = b'{"type":"client-request","rpcId":"r1","method":"session/prompt","payload":{}}'
+        post = (
+            b'POST /app/dsh/api/session/prompt HTTP/1.1\r\n'
+            b'Host: localhost\r\nContent-Type: application/json\r\nContent-Length: '
+            + str(len(payload)).encode('ascii')
+            + b'\r\nConnection: close\r\n\r\n'
+            + payload
+        )
+        with gateway_request(proxy, post) as browser, http.client.HTTPResponse(browser) as response:
+            response.begin()
+            assert response.status == 200
+            assert response.read() == body
+    finally:
+        proxy.BACKEND = original_backend
+        proxy._POOL = original_pool
+        server.shutdown()
+        server.server_close()
+        thread.join(2)
+
+
 def main():
     proxy = load_proxy()
     test_routes(proxy)
@@ -213,6 +273,7 @@ def main():
     test_sse_streaming(proxy)
     test_sse_failure_after_headers(proxy)
     test_stopped_web_recovers_to_console(proxy)
+    test_post_does_not_reuse_closed_backend_connection(proxy)
     html = b'<!doctype html><html><head><base href="./"><title>x</title></head><body></body></html>'
     out = proxy._rewrite_html(html).decode("utf-8")
     assert out.count("<base") == 1, out
